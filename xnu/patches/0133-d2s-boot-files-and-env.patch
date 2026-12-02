@@ -35,7 +35,7 @@ new file mode 100644
 index 0000000..e9f3dc9
 --- /dev/null
 +++ b/bsd/kern/d2s_files.c
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,202 @@
 +/*
 + * Galaxy Note 10+ (d2s): install files carried in the boot image into the
 + * iOS root at boot, so user-space pieces (GPU test, later the GL library)
@@ -75,6 +75,7 @@ index 0000000..e9f3dc9
 +#if defined(D2S)
 +extern struct vnode *rootvnode;
 +extern void IOSleep(unsigned int milliseconds);
++extern errno_t vnode_setsize(vnode_t, off_t, int ioflag, vfs_context_t);
 +
 +#define OP_WRITE		1
 +#define OP_WRITE_IF_ABSENT	2
