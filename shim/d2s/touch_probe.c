@@ -393,8 +393,208 @@ void touch_probe(void (*kv_fn)(const char *, uint64_t), void (*out_fn)(const cha
 	out("--- TOUCH PROBE DONE ---\n\n");
 }
 
+/*
+ * Read-only MAX77705 fuel gauge & charger probe via GPIO bit-bang I2C on
+ * hsi2c_45's own pins (pinctrl@15C30000: SCL gpm12-0 +0x180, SDA gpm13-0 +0x1A0).
+ * Safe open-drain sequence adapted from ios-b1lte B2LBattery.h (BSD-2-Clause):
+ * only START + addr+W + reg + repeated START + addr+R + read + STOP; never
+ * sends a data byte, checks released lines high before every edge, aborts and
+ * releases both lines immediately if the bus is held.
+ */
+#define PINCTRL_CMGP		0x15C30000UL
+#define BATT_SCL_OFF		0x180u
+#define BATT_SDA_OFF		0x1A0u
+#define MAX77705_FG_ADDR	0x36u
+#define MAX77705_CHG_ADDR	0x69u
+#define MAX77705_TOP_ADDR	0x66u
+
+static int bb_stuck;
+
+static void delay_us(unsigned us)
+{
+	uint64_t end = ticks() + ((TIMER_HZ + 999999UL) / 1000000UL) * us;
+	while (ticks() < end)
+		;
+}
+
+static void bb_mode(unsigned off, unsigned low)
+{
+	uint32_t con = rd(PINCTRL_CMGP + off);
+	wr(PINCTRL_CMGP + off, (con & ~0xfu) | low);
+	__asm__ volatile("dsb sy" ::: "memory");
+	delay_us(5);
+}
+
+static int bb_high(unsigned off)
+{
+	return (rd(PINCTRL_CMGP + off + 4) & 1u) != 0;
+}
+
+static void bb_scl_rel(void)
+{
+	bb_mode(BATT_SCL_OFF, 0);
+	for (unsigned i = 0; i < 1000 && !bb_high(BATT_SCL_OFF); ++i)
+		delay_us(1);
+	if (!bb_high(BATT_SCL_OFF))
+		bb_stuck = 1;
+}
+
+static int bb_start(void)
+{
+	bb_mode(BATT_SDA_OFF, 0);
+	bb_scl_rel();
+	if (!bb_high(BATT_SDA_OFF))
+		bb_stuck = 1;
+	if (bb_stuck)
+		return 0;
+	uint32_t con = rd(PINCTRL_CMGP + BATT_SDA_OFF);
+	wr(PINCTRL_CMGP + BATT_SDA_OFF, (con & ~0xfu) | 1u);
+	__asm__ volatile("dsb sy" ::: "memory");
+	int seen = bb_high(BATT_SCL_OFF);
+	delay_us(5);
+	if (!seen || !bb_high(BATT_SCL_OFF)) {
+		bb_stuck = 1;
+		return 0;
+	}
+	bb_mode(BATT_SCL_OFF, 1);
+	return 1;
+}
+
+static int bb_put(uint8_t v)
+{
+	for (int i = 7; i >= 0; --i) {
+		int one = (v >> i) & 1;
+		bb_mode(BATT_SDA_OFF, one ? 0 : 1);
+		bb_scl_rel();
+		if (one && !bb_high(BATT_SDA_OFF))
+			bb_stuck = 1;
+		if (bb_stuck)
+			return 0;
+		bb_mode(BATT_SCL_OFF, 1);
+	}
+	bb_mode(BATT_SDA_OFF, 0);
+	bb_scl_rel();
+	if (bb_stuck)
+		return 0;
+	int ack = !bb_high(BATT_SDA_OFF);
+	bb_mode(BATT_SCL_OFF, 1);
+	return ack;
+}
+
+static uint8_t bb_get(int more)
+{
+	uint8_t v = 0;
+	bb_mode(BATT_SDA_OFF, 0);
+	for (unsigned i = 0; i < 8; ++i) {
+		bb_scl_rel();
+		if (bb_stuck)
+			return 0;
+		v = (uint8_t)((v << 1) | bb_high(BATT_SDA_OFF));
+		bb_mode(BATT_SCL_OFF, 1);
+	}
+	bb_mode(BATT_SDA_OFF, more ? 1 : 0);
+	bb_scl_rel();
+	if (bb_stuck)
+		return 0;
+	bb_mode(BATT_SCL_OFF, 1);
+	return v;
+}
+
+static int bb_read_reg(uint8_t addr, uint8_t reg, unsigned len, uint16_t *out_val)
+{
+	int ok = bb_start() && bb_put((uint8_t)(addr << 1)) && bb_put(reg) &&
+	    bb_start() && bb_put((uint8_t)((addr << 1) | 1));
+	uint16_t v = 0;
+	for (unsigned i = 0; ok && i < len; ++i) {
+		v |= (uint16_t)((uint16_t)bb_get(i + 1 < len) << (8 * i));
+		ok = !bb_stuck;
+	}
+	if (!bb_stuck) {
+		bb_mode(BATT_SDA_OFF, 1);
+		bb_scl_rel();
+		bb_mode(BATT_SDA_OFF, 0);
+		if (!bb_high(BATT_SDA_OFF))
+			bb_stuck = 1;
+	}
+	if (bb_stuck) {
+		bb_mode(BATT_SDA_OFF, 0);
+		bb_mode(BATT_SCL_OFF, 0);
+		return -2;
+	}
+	if (!ok)
+		return -1;
+	*out_val = v;
+	return 0;
+}
+
 void battery_probe(void (*kv_fn)(const char *, uint64_t), void (*out_fn)(const char *))
 {
-	(void)kv_fn;
-	(void)out_fn;
+	kv = kv_fn;
+	out = out_fn;
+	out("\n--- D2S BATTERY BIT-BANG I2C PROBE (MAX77705 gpm12/13) ---\n");
+
+	uint32_t scl_con = rd(PINCTRL_CMGP + BATT_SCL_OFF);
+	uint32_t scl_dat = rd(PINCTRL_CMGP + BATT_SCL_OFF + 4);
+	uint32_t sda_con = rd(PINCTRL_CMGP + BATT_SDA_OFF);
+	uint32_t sda_dat = rd(PINCTRL_CMGP + BATT_SDA_OFF + 4);
+	kv("gpm12_con", scl_con);
+	kv("gpm13_con", sda_con);
+	out("\n");
+
+	bb_stuck = 0;
+	bb_mode(BATT_SDA_OFF, 0);
+	bb_mode(BATT_SCL_OFF, 0);
+	if (!bb_high(BATT_SCL_OFF) || !bb_high(BATT_SDA_OFF)) {
+		out("BATTERY PROBE: bus held low, aborting safely\n");
+		return;
+	}
+	wr(PINCTRL_CMGP + BATT_SCL_OFF + 4, scl_dat & ~1u);
+	wr(PINCTRL_CMGP + BATT_SDA_OFF + 4, sda_dat & ~1u);
+	__asm__ volatile("dsb sy" ::: "memory");
+
+	uint16_t id = 0, soc = 0, vcell = 0, avg = 0, int_ok = 0, dtls1 = 0;
+	int st;
+
+	st = bb_read_reg(MAX77705_TOP_ADDR, 0x00, 1, &id);
+	kv("pmic_id", st == 0 ? id : (uint64_t)(0xdead0000u | (unsigned)(-st)));
+
+	st = bb_read_reg(MAX77705_FG_ADDR, 0x06, 2, &soc);
+	if (st == 0) {
+		unsigned pct = (unsigned)soc * 100u / 256u / 100u;
+		kv("BAT_PERCENT", pct > 100 ? 100 : pct);
+		kv("raw_soc", soc);
+	} else {
+		kv("soc_err", (uint64_t)(-st));
+	}
+
+	st = bb_read_reg(MAX77705_FG_ADDR, 0x09, 2, &vcell);
+	if (st == 0)
+		kv("BAT_mV", (unsigned)vcell * 5u / 64u);
+
+	st = bb_read_reg(MAX77705_FG_ADDR, 0x0b, 2, &avg);
+	if (st == 0)
+		kv("BAT_avg_raw", avg);
+	out("\n");
+
+	st = bb_read_reg(MAX77705_CHG_ADDR, 0xb2, 1, &int_ok);
+	if (st == 0) {
+		kv("chg_int_ok", int_ok);
+		kv("USB_CABLE", (int_ok & 0x60u) != 0);
+	}
+	st = bb_read_reg(MAX77705_CHG_ADDR, 0xb4, 1, &dtls1);
+	if (st == 0)
+		kv("chg_state", dtls1 & 0x0fu);
+	out("\n");
+
+	/* Restore exact original pin mux/latch if bus was not stuck */
+	if (!bb_stuck) {
+		if ((scl_con & 0xfu) == 1u)
+			wr(PINCTRL_CMGP + BATT_SCL_OFF + 4, scl_dat);
+		if ((sda_con & 0xfu) == 1u)
+			wr(PINCTRL_CMGP + BATT_SDA_OFF + 4, sda_dat);
+		wr(PINCTRL_CMGP + BATT_SCL_OFF, scl_con);
+		wr(PINCTRL_CMGP + BATT_SDA_OFF, sda_con);
+		__asm__ volatile("dsb sy" ::: "memory");
+	}
+	out("--- BATTERY PROBE DONE ---\n\n");
 }
