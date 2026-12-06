@@ -1,87 +1,49 @@
-# iOS on the Samsung Galaxy S8
+# iOS on the Samsung Galaxy Note 10+ (`d2s`)
 
-**iOS 16.7 on the Samsung Galaxy S8 (SM-G950F, Exynos 8895, `dreamlte`).**
+**iOS 16.7.16 (`20H392`) on the Samsung Galaxy Note 10+ (`SM-N975F` / `d2s`, Exynos 9825).**
 
-This project ports Apple's open-source XNU kernel (xnu-8796, the iOS 16 generation) to the Galaxy S8. On top of it runs the **unmodified iOS 16.7.16 (20H392) userland of the iPhone X**: launchd, the system daemons, backboardd and SpringBoard. The phone reaches the **iOS lock screen**.
+This repository (`d2s-bringup` branch) builds on the Exynos XNU bring-up (`ios-a5xelte` / `ios-galaxy-s8` / `ios-sweet`) to run native **iOS 16.7.16** userland (`launchd`, system daemons, `backboardd`, `SpringBoard`) on the **Galaxy Note 10+**, advertising `iPhone10,3` / `D22AP` on a read/write Journaled HFS+ dual-boot partition (`iosroot` / `sda33`, leaving Android `userdata` intact).
 
-> ⚠️ Experimental bring-up, not a usable phone OS. It is very slow and much is missing (see [Known bugs](#known-bugs)). Installing it **erases the USERDATA partition** (all Android data). Exynos **SM-G950F** only.
+> ⚠️ Experimental hardware bring-up. Security is relaxed for research (permissive AMFI/sandbox, development KeyStore). Proprietary Samsung vendor firmware blobs, Apple IPSW assets, partition dumps, and SSH keys are intentionally excluded from this repository. See **[D2S_GUIDE.md](D2S_GUIDE.md)** for full architecture details.
 
-## What works
+## What works (Galaxy Note 10+ / `d2s`)
 
-| Area | State |
-| --- | --- |
-| Boot | Stock Samsung S-Boot → our loader in the BOOT partition → XNU. Recovery (TWRP), EFS and the bootloaders are not touched |
-| CPU | 4 Cortex-A53 cores (MPIDR 0x100–0x103), started through the PMU + PSCI. 4 KiB pages, GIC-400, 26 MHz timer |
-| Memory | 512 MiB of the upper bank at `0x880000000` |
-| Storage | Own Exynos UFS driver. The iOS root is HFS+ in USERDATA (`sda24`), read/write |
-| iOS userland | iPhone X 16.7.16 root filesystem and shared cache; launchd, daemons, backboardd, SpringBoard |
-| Display | S-Boot framebuffer, 1440×2960 (DECON in command mode). CoreAnimation renders on the CPU |
-| GUI | Apple logo, iOS lock screen (confirmed on the device) |
-| Buttons | Power, volume up/down, Bixby (ALIVE GPIOs) → HID events (seen in the log) |
-| Clock | Date and time from the S2MPS17 RTC, read by the loader |
-| Touch | S6SY761 on `hsi2c_23`: the loader powers its rails (S2MPS17 LDO34/35 over SPEEDY), a polled kernel driver feeds HID touch events; taps and swipes reach SpringBoard |
-| Logs | No need to film the screen: loader and kernel log in ramoops (pmsg) plus a 4 MiB ring at the end of USERDATA, read from TWRP |
+| Area | State | Details |
+| --- | --- | --- |
+| Boot & SMP | **Working** | Stock Samsung S-Boot → [`shim/d2s/`](shim/d2s/) EL1 loader → XNU (ARM64, 4 KiB pages, Exynos 9825 GICv2, SMP via PSCI). |
+| Storage & RootFS | **Working** | Native Exynos UFS 3.0 driver mounting Journaled HFS+ `iosroot` (`sda33`) read/write in dual-boot with Android. |
+| Display, Touch & S-Pen | **Working** | `1125x2436` presentation (`d2sfb_scale=1`, 60 Hz), `S6SY771` multitouch (`hsi2c_10`), S-Pen input, and physical GPIO buttons. |
+| GPU / UI (Mali Metal & SpringBoard) | **Working** | Custom Mali Metal plugin, OpenGL ES / DRM bridge, translucent Dock & SpringBoard ([`userspace/d2s_metal_plugin.m`](userspace/d2s_metal_plugin.m), [`userspace/d2s_springboard.m`](userspace/d2s_springboard.m), [`userspace/eagl_d2s.m`](userspace/eagl_d2s.m)). |
+| Wi-Fi (`BCM4375B1`) | **Working** | Native `B2LWifi` / `b2l_hakios_sta` driver, Settings -> Wi-Fi UI via [`userspace/d2s_commcenter.m`](userspace/d2s_commcenter.m), and automatic `/d2s-wifi/last_join.bin` fast reconnect across reboots ([`xnu/d2s/iokit/Kernel/arm/B2LWifi.cpp`](xnu/d2s/iokit/Kernel/arm/B2LWifi.cpp), [`xnu/d2s/bsd/kern/d2s_files.c`](xnu/d2s/bsd/kern/d2s_files.c)). |
+| Bluetooth & Audio | **Working** | Bluetooth (`BCM4375B1` HCI) and device audio bring-up working on hardware. |
+| Sensor Hub (`BCM4775B1`) | **Working** | Exynos `USI16` / `SPI17` (`0x10970000`) polled SPI master + live firmware loader ([`tools/mk_d2s_ssp_fw.py`](tools/mk_d2s_ssp_fw.py)); streaming Accel / Gyro / Mag via `/dev/d2s-sensors` & `kern.d2s_ssp_stat` ([`xnu/d2s/bsd/dev/d2s_exynos_spi.c`](xnu/d2s/bsd/dev/d2s_exynos_spi.c), [`xnu/d2s/bsd/dev/d2s_ssp.c`](xnu/d2s/bsd/dev/d2s_ssp.c); verified 12,600+ live frames, `spi_err=0`). |
+| Battery / Fuel Gauge | **Working** | MAX77705 read-only GPIO bit-bang driver. |
+| SSH & IPA Sideloading | **Working** | Dropbear SSH over Wi-Fi + decrypted `.ipa` signing/sideloading via [`tools/d2s-install-ipa.sh`](tools/d2s-install-ipa.sh). |
+| Screen Rotation | **WIP** | Kernel orientation tracking is live in `d2s_ssp.c`; safe userspace `CMDeviceOrientationManager` injection without hanging `backboardd` is in progress. |
+| Cellular Modem (`S5100`) | **WIP** | Exynos `S5100` `radio` TOC layout and `SPI` + `PCIe1` / GPIO hardware mapping ready; modem boot & RIL bring-up next. |
+| Control Center polish | **WIP** | Remaining UI glyph refinements. |
 
-## Known bugs
+## How it boots (`d2s`)
 
-- **Very slow and laggy.** All rendering is on the CPU, there is no GPU. About 15 minutes to the lock screen on one core.
-- The iPhone X 1125×2436 mode hangs on its first frame; the native 1440×2960 mode is used (`sweetfb_native=1`).
-- The Mongoose (big) cluster does not start yet: its L2/cluster power must be enabled.
-- No battery / charging readout (no fuel gauge driver).
-- No Wi-Fi, Bluetooth, cellular, audio, cameras, sensors, GPS or SEP / Face ID.
-- **No GPU.** The Mali-G71 cannot run iOS's Metal / AGX drivers, so hardware graphics is not realistic.
-- Security is off: permissive AMFI/sandbox, stub AppleKeyStore. Do not put anything personal on it.
-
-## Roadmap
-
-- [x] S6SY761 touch driver in XNU
-- [x] Fix the 4-core stalls (physical timer)
-- [ ] Bring up the Mongoose cluster (4 more cores), raise the A53 clock (now ~1050 of 1690 MHz)
-- [ ] Faster display path: zero-copy scanout through the DPU input DMA (probe in progress), 1125x2436 presentation (being tested)
-- [ ] 1125×2436 mode without the hang
-- [x] RTC (date/time)
-- [ ] Battery stub or driver (MAX77865 fuel gauge)
-- [ ] More RAM (512 MiB of 4 GiB today)
-- [ ] Vibration motor, backlight brightness
-- [ ] Wi-Fi (BCM4361): a large job
-
-Help is welcome: issues and pull requests.
-
-## Installation
-
-Step-by-step guide: **[docs/s8-install.md](docs/s8-install.md)**.
-
-In short:
-1. An unlocked SM-G950F with TWRP and a full partition backup.
-2. The XNU kernel is built on GitHub Actions (workflow `xnu`, `MACHINE_CONFIG=A5XELTE`).
-3. The iOS root image is built from the iPhone X 16.7.16 IPSW, which you download yourself, and is written to USERDATA.
-4. `tools/dreamlte/make-boot.sh` builds the BOOT image (loader + XNU + Apple Device Tree), which is written to `sda7` from TWRP.
-
-## How it boots
-
-```
+```text
 S-Boot (stock Samsung bootloader, EL1, MMU off)
-  -> BOOT partition: shim/dreamlte (our loader instead of a Linux Image)
-     -> unmasks the DECON trigger, logs to ramoops, wakes UFS
-     -> copies XNU + ADT from the ramdisk to 0x880000000, builds boot_args
-        -> XNU (xnu-8796, A5XELTE config + patch 0124-dreamlte-s8)
-           -> UFS driver -> HFS+ root in USERDATA
-              -> dyld + shared cache -> launchd -> backboardd + SpringBoard
+  -> BOOT partition: shim/d2s/loader.c (relocates XNU + ADT, initializes clocks/rails)
+     -> XNU kernel (d2s drivers + patches in xnu/d2s/ and xnu/patches/)
+        -> Exynos UFS driver -> Journaled HFS+ iosroot (sda33)
+           -> dyld + shared cache -> launchd -> backboardd + SpringBoard + Wi-Fi SSH
 ```
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
-| `shim/dreamlte/` | Loader for S-Boot: `loader.c`, UFS / SMP / touch probes |
-| `xnu/patches/` | XNU patches; the S8-specific one is `0124-dreamlte-s8.patch` |
-| `tools/dreamlte/apply-dreamlte.py` | Generator of patch 0124 |
-| `tools/mkadt_dreamlte.py` | Apple Device Tree for the S8 |
-| `tools/dreamlte/make-boot.sh` | Kernel → BOOT image |
-| `tools/mkiosroot.sh`, `tools/dreamlte/finish-iosroot.sh` | iOS root image build |
-| `tools/dreamlte/flash-chunks.ps1` | Writes an image to USERDATA in verified chunks |
-| `tools/dreamlte/pull-sweetlog.ps1` | Pulls the boot logs from TWRP |
-| `DREAMLTE_PROGRESS.md` | Port log: hardware facts, every boot |
+| [`xnu/d2s/`](xnu/d2s/) | Note 10+ (`d2s`) XNU kernel sources (`d2s_exynos_spi`, `d2s_ssp`, `d2s_sensors`, `d2s_gpu`, `d2s_mali_hakios`, `b2l_hakios_sta`, `d2s_files`, `B2LWifi`) |
+| [`xnu/patches/`](xnu/patches/) | XNU board/platform patches (`0125-d2s-*` through `0134-d2s-*`, plus upstream S8/A5 patches) |
+| [`userspace/`](userspace/) | Native iOS helpers and UI/graphics/Wi-Fi shims (`d2s_commcenter`, `d2s_metal_plugin`, `d2s_springboard`, `eagl_d2s`, `d2s_drm`, `d2s_sysctl`, `d2s_util`, `d2s_bluetool`) |
+| [`shim/d2s/`](shim/d2s/) | EL1 pre-boot shim loader (`loader.c`, `start.S`, UFS/SMP/touch/PMIC probes) |
+| [`tools/`](tools/) | Boot packaging (`d2s_make_boot.py`, `d2s_mkboot.py`, `mkpayload.py`, `mkfiles.py`), ADT builder (`mkadt_d2s.py`, `d2s_adt_add_cpus.py`), [`mk_d2s_ssp_fw.py`](tools/mk_d2s_ssp_fw.py), [`d2s-install-ipa.sh`](tools/d2s-install-ipa.sh), and rootfs staging scripts |
+| [`D2S_GUIDE.md`](D2S_GUIDE.md) | Hardware map, build commands, and Note 10+ bring-up guide |
+| `shim/dreamlte/`, `DREAMLTE_PROGRESS.md` | Original Galaxy S8 (`dreamlte`) bring-up files from upstream |
 
 ## Authors
 

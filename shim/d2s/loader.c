@@ -40,7 +40,7 @@
 #define LOW_RAM_BASE		0x80000000UL	/* low DRAM bank */
 #define LOW_RAM_END		0xc0000000UL
 #define XNU_RAM_BASE		0x900000000UL	/* clean high DRAM bank above sec_rdx_bootdev */
-#define XNU_RAM_END		0x980000000UL
+#define XNU_RAM_END		0xb00000000UL	/* verified 0x880000000-0xaffffffff System RAM (12 GiB d2s) */
 #define PAGE_SIZE		4096UL
 #define BOOT_LINE_LENGTH	608
 #define EMBED_PAYLOAD_OFF	0x40000UL	/* 256 KiB offset from _head when embedded */
@@ -207,8 +207,16 @@ static void copy(uintptr_t dst, uintptr_t src, uint64_t n)
 
 static void zero(uintptr_t dst, uint64_t n)
 {
-	for (; n && (dst & 7); n--, dst++)
+	for (; n && (dst & 15); n--, dst++)
 		*(volatile uint8_t *)dst = 0;
+	for (; n >= 64; n -= 64, dst += 64) {
+		__asm__ volatile(
+			"stp xzr, xzr, [%0, #0]\n"
+			"stp xzr, xzr, [%0, #16]\n"
+			"stp xzr, xzr, [%0, #32]\n"
+			"stp xzr, xzr, [%0, #48]\n"
+			: : "r"(dst) : "memory");
+	}
 	for (; n >= 8; n -= 8, dst += 8)
 		*(volatile uint64_t *)dst = 0;
 	for (; n; n--, dst++)

@@ -20,3 +20,12 @@ logs/
 payload*.bin
 kblob*.bin
 boot*.img
+d2s_v*_files.bin
+files_*.bin
+d2s_smp*.adt
+d2s_v*.adt
+xnu_out/
+*.key
+*ed25519*
+wifi.conf
+last_join.bin

@@ -18,11 +18,12 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_CMDLINE = (
-    "debug=0xc serial=3 cpus=1 keepsyms=1 -noprogress rd=ufsroot0 "
+    "debug=0xc serial=3 cpus=3 keepsyms=1 -noprogress rd=ufsroot0 "
     "ufsroot=iosroot unentitled_ios_sim_launch=1 ignition_level=1 "
     "wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 "
-    "wdt=-1 a5fb_noconsole=1 sweetfb_hz=15 a5keys=1 s8touch=1 "
-    "sweetbattery=0 cs_enforcement_disable=1 amfi_get_out_of_my_way=1"
+    "wdt=-1 a5fb_noconsole=1 sweetfb_hz=60 a5keys=1 s8touch=1 "
+    "sweetbattery=1 cs_enforcement_disable=1 amfi_get_out_of_my_way=1 "
+    "d2sfb_scale=1 d2senv=backboardd,SpringBoard:DYLD_INSERT_LIBRARIES=/usr/lib/libd2s-eagl-a3b176cc.dylib"
 )
 
 def run(cmd, cwd=None):
@@ -37,7 +38,7 @@ def main():
     parser.add_argument("--stock", type=Path, default=REPO_ROOT / "stock_boot.img",
                         help="Path to stock Samsung Android boot.img (supplies 2KB header)")
     parser.add_argument("--kernel", type=Path,
-                        default=REPO_ROOT / "xnu_out" / "kernel.development.d2s_touch_v2",
+                        default=REPO_ROOT / "xnu_out" / "kernel.development.d2s_smp",
                         help="Path to XNU Mach-O kernel")
     parser.add_argument("--dtb", type=Path, default=REPO_ROOT / "tools" / "d2s_merged.dtb",
                         help="Path to d2s_merged.dtb")
@@ -70,9 +71,11 @@ def main():
         adt_path = args.adt
         print(f"[*] Step 2: Using Apple Device Tree {adt_path}")
     else:
-        adt_path = REPO_ROOT / "d2s.adt"
-        print(f"[*] Step 2: Generating Apple Device Tree ({args.canvas})...")
-        run([sys.executable, str(REPO_ROOT / "tools" / "mkadt_d2s.py"), str(adt_path), "--canvas", args.canvas])
+        raw_adt = REPO_ROOT / "d2s.adt"
+        adt_path = REPO_ROOT / "d2s_smp.adt"
+        print(f"[*] Step 2: Generating Apple Device Tree ({args.canvas}) with SMP cores...")
+        run([sys.executable, str(REPO_ROOT / "tools" / "mkadt_d2s.py"), str(raw_adt), "--canvas", args.canvas])
+        run([sys.executable, str(REPO_ROOT / "tools" / "d2s_adt_add_cpus.py"), str(raw_adt), str(adt_path)])
 
     # 3. Pack Payload
     payload_path = REPO_ROOT / "payload_d2s.bin"

@@ -27,13 +27,15 @@ This guide documents the full architecture, current progress, build system, and 
 
 | Component | Status | Details |
 | :--- | :--- | :--- |
-| **Boot Chain** | **WORKING** | S-Boot hands off to custom EL1 loader (`shim/d2s`), MMU transitions cleanly, and XNU enters `start_first_cpu`. |
-| **Display (AMOLED)** | **WORKING** | Framebuffer at `0xca000000` refreshes cleanly. Console and GUI render on physical display. |
-| **iOS 16 GUI / Lock Screen** | **WORKING** | Native iOS 16 Lock Screen renders with Apple red typography ("Wednesday, December 31 - 4:04"), charging icon, camera shortcut, and home bar. |
-| **Hardware Buttons (HID)** | **WORKING** | Physical Volume Up & Down trigger the on-screen Apple Volume HUD via `SweetHIDButtons`. Power button toggles display state. |
-| **Storage (UFS 3.0)** | **WORKING** | UFS controller (`0x13d60000`) recognized, mounts `sda33` (`iosroot`) read/write via custom SCSI/UFS driver. |
-| **Touchscreen** | **IN PROGRESS** | S6SY771 controller on `hsi2c_10` (`0x104b0000`). Pre-boot probe is configured; event reporting loop needs refinement. |
-| **Multi-Core (SMP)** | **IN PROGRESS** | Currently boots reliably on single core (`cpu0`). Multi-core bring-up via PSCI with GICv2 is under active development. |
+| **Boot Chain & SMP** | **WORKING** | S-Boot hands off to [`shim/d2s`](shim/d2s), MMU transitions cleanly, and XNU boots multi-core via PSCI + GICv2. |
+| **Display & iOS 16 GUI** | **WORKING** | `1125x2436` (`d2sfb_scale=1`, 60 Hz) scanout, Mali Metal plugin + translucent Dock & SpringBoard GUI. |
+| **Touchscreen & S-Pen** | **WORKING** | `S6SY771` controller on `hsi2c_10` (`0x104b0000`) and S-Pen input working in iOS UI. |
+| **Hardware Buttons & Battery** | **WORKING** | Volume/Power GPIO HID events and MAX77705 fuel gauge readout working. |
+| **Storage (UFS 3.0 & HFS+)** | **WORKING** | UFS controller (`0x13d60000`) mounts `sda33` (`iosroot`) read/write with Journaled HFS+ in dual-boot with Android. |
+| **Wi-Fi, Bluetooth & Audio** | **WORKING** | `BCM4375B1` Wi-Fi (`B2LWifi`, Settings Wi-Fi UI, `/d2s-wifi/last_join.bin` fast boot reconnect), Bluetooth HCI, and audio working. |
+| **Sensor Hub (`BCM4775B1`)** | **WORKING** | Exynos `USI16`/`SPI17` (`0x10970000`) live firmware download + streaming Accel/Gyro/Mag (`kern.d2s_ssp_stat`, 12,600+ frames). |
+| **SSH & IPA Sideloading** | **WORKING** | Dropbear SSH over Wi-Fi and decrypted `.ipa` signing/installation via [`tools/d2s-install-ipa.sh`](tools/d2s-install-ipa.sh). |
+| **Rotation & Cellular (`S5100`)** | **IN PROGRESS** | Userspace `CMDeviceOrientationManager` rotation hook and Exynos `S5100` cellular modem bring-up in active development. |
 
 ---
 
