@@ -4,7 +4,7 @@
 
 This repository (`d2s-bringup` branch) builds on the Exynos XNU bring-up (`ios-a5xelte` / `ios-galaxy-s8` / `ios-sweet`) to run native **iOS 16.7.16** userland (`launchd`, system daemons, `backboardd`, `SpringBoard`) on the **Galaxy Note 10+**, advertising `iPhone10,3` / `D22AP` on a read/write Journaled HFS+ dual-boot partition (`iosroot` / `sda33`, leaving Android `userdata` intact).
 
-> ⚠️ Experimental hardware bring-up. Security is relaxed for research (permissive AMFI/sandbox, development KeyStore). Proprietary Samsung vendor firmware blobs, Apple IPSW assets, partition dumps, and SSH keys are intentionally excluded from this repository. See **[D2S_GUIDE.md](D2S_GUIDE.md)** for full architecture details.
+> ⚠️ Experimental hardware bring-up. Security is relaxed for research (permissive AMFI/sandbox, development KeyStore). Proprietary Samsung vendor firmware blobs, Apple IPSW assets, partition dumps, and SSH keys are intentionally excluded from this repository. See **[D2S_GUIDE.md](D2S_GUIDE.md)** for full architecture details and **[D2S_FIX_ALL_GUIDE.md](D2S_FIX_ALL_GUIDE.md)** for the one-command GPU/Audio/Wi-Fi/BT/SensorHub setup (`tools/d2s_fix_all.sh`).
 
 ## What works (Galaxy Note 10+ / `d2s`)
 

@@ -1,6 +1,6 @@
 # iOS 16 (Darwin XNU 22.6.0) on Samsung Galaxy Note 10+ (`SM-N975F` / `d2s` / Exynos 9825)
 
-This guide documents the full architecture, current progress, build system, and open challenges for running native Apple iOS 16 userspace on the **Samsung Galaxy Note 10+** dual-booting with Android.
+This guide documents the full architecture, current progress, build system, and open challenges for running native Apple iOS 16 userspace on the **Samsung Galaxy Note 10+** dual-booting with Android. For the all-in-one GPU/Audio/Wi-Fi/BT/Sensor Hub fix command (`tools/d2s_fix_all.sh`), see **[D2S_FIX_ALL_GUIDE.md](D2S_FIX_ALL_GUIDE.md)**.
 
 ---
 
@@ -60,6 +60,8 @@ This guide documents the full architecture, current progress, build system, and 
 │   ├── mkpayload.py           # SWEETXNU payload generator (Mach-O + ADT + boot-args)
 │   ├── mkfiles.py             # Optional D2SFILE1 boot-time file injector (--files)
 │   ├── mk_d2s_ssp_fw.py       # Sensor Hub firmware builder (bcm_sensorhub_a1.bin)
+│   ├── d2s_pack_userspace.sh  # Pack clean redistributable userspace tarball (zero keys/secrets)
+│   ├── d2s_fix_all.sh         # All-in-one iosroot installer/verifier (bundle + adb --pull-vendor)
 │   ├── d2s_merged.dtb         # Note 10+ stock Device Tree Blob (DTB)
 │   └── stage_d2s_iosroot.sh   # IPSW -> 12 GB Case-sensitive HFS+ sparseimage staging
 ├── userspace/                 # d2s_commcenter, GPU/Metal/EAGL/SpringBoard shims, d2s_sysctl, d2s_growhfs

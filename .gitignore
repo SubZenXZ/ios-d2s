@@ -20,6 +20,7 @@ logs/
 payload*.bin
 kblob*.bin
 boot*.img
+d2s-userspace-bundle*.tar.gz
 d2s_v*_files.bin
 files_*.bin
 d2s_smp*.adt
