@@ -354,6 +354,9 @@ net_kill_geod(proc_t p, __unused void *arg)
 	return PROC_RETURNED;
 }
 
+static volatile bool en0_ipv4_assigned;
+static volatile bool en0_need_link_announce;
+
 static errno_t
 net_ioctl_one(ifnet_t ifp, struct net_if *n, u_long command, void *data)
 {
@@ -368,15 +371,24 @@ net_ioctl_one(ifnet_t ifp, struct net_if *n, u_long command, void *data)
 	switch (command) {
 	case SIOCSIFADDR:
 		ifnet_set_flags(ifp, IFF_UP, IFF_UP);
-		if (n->link->wireless && !geod_killed && ifaddr_address_family((ifaddr_t)data) == AF_INET) {
-			geod_killed = true;
-			proc_iterate(PROC_ALLPROCLIST, net_kill_geod, NULL, NULL, NULL);
+		if (ifaddr_address_family((ifaddr_t)data) == AF_INET) {
+			en0_ipv4_assigned = true;
+			if (n->link->wireless && !geod_killed) {
+				geod_killed = true;
+				proc_iterate(PROC_ALLPROCLIST, net_kill_geod, NULL, NULL, NULL);
+			}
 		}
 		break;
-	case SIOCSIFFLAGS:
+	case SIOCSIFFLAGS: {
+		bool was_running = (ifnet_flags(ifp) & IFF_RUNNING) != 0;
+		bool now_up = (ifnet_flags(ifp) & IFF_UP) != 0;
 		/* running whenever it is up: the link is there or it is not, nothing is switched on */
-		ifnet_set_flags(ifp, (ifnet_flags(ifp) & IFF_UP) ? IFF_RUNNING : 0, IFF_RUNNING);
+		ifnet_set_flags(ifp, now_up ? IFF_RUNNING : 0, IFF_RUNNING);
+		if (!was_running && now_up && n->up) {
+			en0_need_link_announce = true;
+		}
 		break;
+	}
 	case SIOCGIFMEDIA32:
 	case SIOCGIFMEDIA64:
 		/* what configd asks to learn whether the cable is in */
@@ -472,9 +484,20 @@ net_thread(void *parameter, __unused wait_result_t result)
 	struct net_if *n = parameter;
 	uint64_t said = 0, total;
 	unsigned quiet = 0;
+	unsigned link_nudge = 0;
 
 	for (unsigned tick = 1;; tick++) {
 		quiet = n->link->poll != NULL && n->link->poll() ? 0 : quiet + 1;
+		if (n->link->wireless && en0_need_link_announce) {
+			en0_need_link_announce = false;
+			if (n->up) {
+				net_link_event(n->ifp, KEV_DL_LINK_ON);
+			}
+		}
+		if (n->link->wireless && n->up && !en0_ipv4_assigned && link_nudge < 12 && (tick % 200 == 0)) {
+			link_nudge++;
+			net_link_event(n->ifp, KEV_DL_LINK_ON);
+		}
 		/* about once a minute, if anything has moved since */
 		total = n->count.sent + n->count.received + n->count.dropped_out + n->count.dropped_in;
 		if (tick % 2048 == 0 && total != said) {   /* B1L-0208: every few seconds while busy */
@@ -488,7 +511,7 @@ net_thread(void *parameter, __unused wait_result_t result)
 			    kinds_seen.rst_in, kinds_seen.dns_out, kinds_seen.dns_in, kinds_seen.dhcp_out, kinds_seen.dhcp_in,
 			    kinds_seen.arp_out, kinds_seen.arp_in, kinds_seen.icmp_in, kinds_seen.ipv6_out, kinds_seen.ipv6_in);
 		}
-		delay_for_interval(quiet < 100 ? 2 : 10, NSEC_PER_MSEC);
+		delay_for_interval(quiet < 100 ? 2 : 25, NSEC_PER_MSEC);
 	}
 }
 

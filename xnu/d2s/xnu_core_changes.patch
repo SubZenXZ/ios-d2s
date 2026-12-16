@@ -31,7 +31,7 @@ diff --git a/bsd/conf/files b/bsd/conf/files
 index 44274016a..33f47651d 100644
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -104,6 +104,27 @@ bsd/dev/dtrace/fasttrap.c		optional config_dtrace
+@@ -104,6 +104,28 @@ bsd/dev/dtrace/fasttrap.c		optional config_dtrace
  bsd/dev/random/randomdev.c		standard
  
  bsd/dev/memdev.c			standard
@@ -43,6 +43,7 @@ index 44274016a..33f47651d 100644
 +bsd/dev/d2s_sensors.c			standard
 +bsd/dev/d2s_ssp.c			standard
 +bsd/dev/d2s_modem.c			standard
++bsd/dev/d2s_periph.c			standard
 +bsd/dev/d2s_gpu.c			standard
 +bsd/dev/d2s_mali_hakios.c		standard
 +bsd/kern/d2s_files.c			standard

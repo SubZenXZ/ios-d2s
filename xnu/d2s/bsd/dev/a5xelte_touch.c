@@ -945,15 +945,18 @@ s8ts_thread(void *arg, wait_result_t result)
 {
 	uint8_t buf[S8TS_EVENT_SIZE * 32];
 	unsigned errors = 0;
+	unsigned idle_polls = 0;
 	(void)arg;
 	(void)result;
 	printf("S8 TOUCH: worker started\n");
 	for (;;) {
 		/* INT is level low while events are queued. */
 		if (a5touch_read(s8ts_alive, S8TS_GPA1_DAT) & 1u) {
-			s8ts_wait(8);
+			if (idle_polls < 1000) idle_polls++;
+			s8ts_wait(idle_polls > 250 ? 20 : 8);
 			continue;
 		}
+		idle_polls = 0;
 		if (!s8ts_cmd_read(0x60, buf, S8TS_EVENT_SIZE)) {  /* READ_ONE_EVENT */
 			if (++errors <= 8 || !(errors & 255)) {
 				printf("S8 TOUCH: event read failed (%u)\n", errors);
@@ -1844,12 +1847,14 @@ d2s_spen_thread(void *arg __unused, wait_result_t wr __unused)
 
 	bool down = false;
 	uint16_t last_x = 0, last_y = 0;
-	unsigned pkt_logged = 0, errs = 0;
+	unsigned pkt_logged = 0, errs = 0, idle_polls = 0;
 	for (;;) {
 		if (sp_rd(alive, D2S_GPA0_DAT) & 1u) {
-			d2s_spen_wait(4);
+			if (idle_polls < 1000) idle_polls++;
+			d2s_spen_wait(idle_polls > 125 ? 25 : 4);
 			continue;
 		}
+		idle_polls = 0;
 		uint8_t buf[17] = {0};
 		if (!sp_i2c_xfer(&wac_bus, D2S_WACOM_ADDR, NULL, 0, buf, 17)) {
 			if (++errs <= 8) {

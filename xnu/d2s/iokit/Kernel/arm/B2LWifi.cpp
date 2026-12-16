@@ -2760,6 +2760,7 @@ B2LWifi::runDongle(volatile uint8_t *cfg, volatile uint8_t *bar0, volatile uint8
 			b2l_wifi_cons_dump(d, "run");
 		}
 		IOLockUnlock(g_wifi_lock);
+#if 0
 		if (g_up_at && tick % 20 == 0) {    /* build 204: about every 1 s, 5 min: was the radio still busy at a freeze */
 			uint64_t ns = 0;
 			absolutetime_to_nanoseconds(mach_absolute_time() - g_up_at, &ns);
@@ -2776,6 +2777,7 @@ B2LWifi::runDongle(volatile uint8_t *cfg, volatile uint8_t *bar0, volatile uint8
 				    D_TCM32(d, d->ring[BCMPCIE_RING_TX_CPL].widx), D_TCM32(d, d->ring[BCMPCIE_RING_TX_CPL].ridx));
 			}
 		}
+#endif
 		/* build 163: frames, a network lost, a new group key */
 		b2l_data_poll(d, true);
 		if (d->lost) {
