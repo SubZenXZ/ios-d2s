@@ -238,7 +238,7 @@ b2l_wifi_fw_release(void)
 	b2l_wifi_fw = b2l_wifi_nvram = b2l_wifi_clm = b2l_wifi_conf = NULL;
 }
 
-static int
+int
 d2s_read_file_buf(const char *path, void *buf, size_t cap, size_t *out_len)
 {
 	vfs_context_t ctx = vfs_context_kernel();

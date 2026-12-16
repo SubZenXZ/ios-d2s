@@ -24,6 +24,7 @@ extern void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
 
 extern uint64_t sweet_ufs_radio_size(void);
 extern int sweet_ufs_read_radio(uint64_t byte_off, void *dst, size_t len);
+extern int d2s_read_file_buf(const char *path, void *buf, size_t cap, size_t *out_len);
 
 #ifndef VM_WIMG_WCOMB
 #define VM_WIMG_WCOMB           0x6u
@@ -116,6 +117,8 @@ static bool images_loaded;
 static bool sec_locked;
 static uint32_t cached_boot_size;
 static uint32_t cached_main_size;
+static uint32_t cached_nv_rel = 0x05600000u;
+static uint32_t cached_nv_size = 0x00100000u;
 static char last_cmd[32] = "idle";
 
 static char modem_log[MODEM_LOG_CAP];
@@ -289,6 +292,8 @@ cmd_toc(void)
 	toc_num = 0;
 	cached_boot_size = 0;
 	cached_main_size = 0;
+	cached_nv_rel = 0x05600000u;
+	cached_nv_size = 0x00100000u;
 	use_cp_memory_map = false;
 
 	uint32_t boot_b_off = 0;
@@ -308,6 +313,10 @@ cmd_toc(void)
 			    i, (unsigned long long)radio_sz);
 			kfree_data(buf, 1024);
 			return EINVAL;
+		}
+		if (strcmp(e.name, "NV") == 0 && e.size > 0 && e.size <= 0x00200000u) {
+			cached_nv_rel = rel;
+			cached_nv_size = e.size;
 		}
 		if (allow) {
 			toc_entries[toc_num++] = e;
@@ -350,11 +359,14 @@ cmd_toc(void)
 }
 
 static int
-write_shmem_bytes(uint32_t rel_off, uint32_t radio_off, uint32_t total_sz)
+write_shmem_bytes(uint32_t rel_off, const uint8_t *mem_src, uint32_t radio_off, uint32_t total_sz)
 {
-	uint8_t *tmp = (uint8_t *)kalloc_data(LOAD_CHUNK_SIZE, Z_WAITOK);
-	if (!tmp) {
-		return ENOMEM;
+	uint8_t *tmp = NULL;
+	if (!mem_src) {
+		tmp = (uint8_t *)kalloc_data(LOAD_CHUNK_SIZE, Z_WAITOK);
+		if (!tmp) {
+			return ENOMEM;
+		}
 	}
 
 	int err = 0;
@@ -366,10 +378,13 @@ write_shmem_bytes(uint32_t rel_off, uint32_t radio_off, uint32_t total_sz)
 		uint64_t map_pa = (SHMEM_BASE + cur_rel) & ~((uint64_t)PAGE_MASK);
 		vm_size_t map_sz = (vm_size_t)round_page(page_off + chunk);
 
-		err = sweet_ufs_read_radio((uint64_t)radio_off + done, tmp, chunk);
-		if (err) {
-			modem_logf("load: ufs read fail off=0x%x err=%d", radio_off + done, err);
-			break;
+		const void *src_ptr = mem_src ? (mem_src + done) : tmp;
+		if (!mem_src) {
+			err = sweet_ufs_read_radio((uint64_t)radio_off + done, tmp, chunk);
+			if (err) {
+				modem_logf("load: ufs read fail off=0x%x err=%d", radio_off + done, err);
+				break;
+			}
 		}
 
 		vm_offset_t va = ml_io_map_unmappable(map_pa, map_sz, VM_WIMG_WCOMB);
@@ -379,13 +394,50 @@ write_shmem_bytes(uint32_t rel_off, uint32_t radio_off, uint32_t total_sz)
 			err = ENOMEM;
 			break;
 		}
-		memcpy((void *)(va + page_off), tmp, chunk);
+		memcpy((void *)(va + page_off), src_ptr, chunk);
 		__builtin_arm_dsb(0xf);
 		ml_io_unmap(va, map_sz);
 		done += chunk;
 	}
 
-	kfree_data(tmp, LOAD_CHUNK_SIZE);
+	if (tmp) {
+		kfree_data(tmp, LOAD_CHUNK_SIZE);
+	}
+	return err;
+}
+
+static int
+cmd_load_nv(void)
+{
+	if (sec_locked) {
+		modem_logf("load_nv: refused because sec_locked=1 (run stop first)");
+		return EBUSY;
+	}
+	if (cached_nv_size == 0 || cached_nv_size > 0x00200000u ||
+	    (uint64_t)cached_nv_rel + cached_nv_size > SHMEM_CP_SIZE) {
+		modem_logf("load_nv: invalid bounds rel=0x%x sz=0x%x",
+		    cached_nv_rel, cached_nv_size);
+		return EINVAL;
+	}
+	uint8_t *buf = (uint8_t *)kalloc_data(cached_nv_size, Z_WAITOK | Z_ZERO);
+	if (!buf) {
+		return ENOMEM;
+	}
+	size_t got = 0;
+	int err = d2s_read_file_buf("/d2s-modem/nv_data.bin", buf, cached_nv_size, &got);
+	if (err) {
+		modem_logf("load_nv: read /d2s-modem/nv_data.bin failed err=%d", err);
+		bzero(buf, cached_nv_size);
+		kfree_data(buf, cached_nv_size);
+		return err;
+	}
+	err = write_shmem_bytes(cached_nv_rel, buf, 0, cached_nv_size);
+	bzero(buf, cached_nv_size);
+	kfree_data(buf, cached_nv_size);
+	if (!err) {
+		modem_logf("load_nv: copied %zu bytes -> shmem+0x%08x (sz=0x%x)",
+		    got, cached_nv_rel, cached_nv_size);
+	}
 	return err;
 }
 
@@ -424,7 +476,7 @@ cmd_load(void)
 				return EINVAL;
 			}
 		}
-		int err = write_shmem_bytes(rel, e->b_offset, e->size);
+		int err = write_shmem_bytes(rel, NULL, e->b_offset, e->size);
 		if (err) {
 			return err;
 		}
@@ -842,7 +894,7 @@ sysctl_d2s_modem_cmd(__unused struct sysctl_oid *oidp, __unused void *arg1,
 	if (!req->newptr) {
 		char info[224];
 		snprintf(info, sizeof(info),
-		    "last=%s toc=%d loaded=%d sec=%d (cmds: toc,load,cp_smc,cp_pmu,cp_init,sec_check,boot,poll,phone_start,init_end,ipc_dump,stop,clear)",
+		    "last=%s toc=%d loaded=%d sec=%d (cmds: toc,load,load_nv,cp_smc,cp_pmu,cp_init,sec_check,boot,poll,phone_start,init_end,ipc_dump,stop,clear)",
 		    buf, toc_valid ? 1 : 0, images_loaded ? 1 : 0, sec_locked ? 1 : 0);
 		return sysctl_io_string(req, info, sizeof(info), 0, NULL);
 	}
@@ -867,6 +919,8 @@ sysctl_d2s_modem_cmd(__unused struct sysctl_oid *oidp, __unused void *arg1,
 		err = cmd_toc();
 	} else if (strcmp(buf, "load") == 0) {
 		err = cmd_load();
+	} else if (strcmp(buf, "load_nv") == 0) {
+		err = cmd_load_nv();
 	} else if (strcmp(buf, "cp_smc") == 0) {
 		err = cmd_cp_smc();
 	} else if (strcmp(buf, "cp_pmu") == 0) {
