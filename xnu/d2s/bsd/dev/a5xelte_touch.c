@@ -7,12 +7,16 @@
 #if defined(ARM64_BOARD_CONFIG_A5XELTE)
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/sysctl.h>
+#include <sys/errno.h>
+#include <kern/locks.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <pexpert/arm64/board_config.h>
+#include <libkern/libkern.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void thread_terminate_self(void);
@@ -941,15 +945,18 @@ s8ts_thread(void *arg, wait_result_t result)
 {
 	uint8_t buf[S8TS_EVENT_SIZE * 32];
 	unsigned errors = 0;
+	unsigned idle_polls = 0;
 	(void)arg;
 	(void)result;
 	printf("S8 TOUCH: worker started\n");
 	for (;;) {
 		/* INT is level low while events are queued. */
 		if (a5touch_read(s8ts_alive, S8TS_GPA1_DAT) & 1u) {
-			s8ts_wait(8);
+			if (idle_polls < 1000) idle_polls++;
+			s8ts_wait(idle_polls > 250 ? 20 : 8);
 			continue;
 		}
+		idle_polls = 0;
 		if (!s8ts_cmd_read(0x60, buf, S8TS_EVENT_SIZE)) {  /* READ_ONE_EVENT */
 			if (++errors <= 8 || !(errors & 255)) {
 				printf("S8 TOUCH: event read failed (%u)\n", errors);
@@ -994,6 +1001,9 @@ int dreamlte_battery_read(unsigned *percent, unsigned *mv, int *ma,
 static vm_offset_t d2s_cmgp;
 static bool d2s_batt_dead;
 static bool d2s_batt_stuck;
+static LCK_GRP_DECLARE(d2s_batt_lck_grp, "d2s_batt");
+static LCK_MTX_DECLARE(d2s_batt_lck, &d2s_batt_lck_grp);
+static char d2s_chg_last[128] = "idle";
 
 static uint32_t
 d2s_bb_rd(uint32_t off)
@@ -1133,47 +1143,64 @@ d2s_bb_read(uint8_t addr, uint8_t reg, unsigned len, uint16_t *out)
 	return true;
 }
 
-int
-dreamlte_battery_read(unsigned *percent, unsigned *mv, int *ma,
-    int *external, int *charging, int *full)
+static bool
+d2s_bb_write(uint8_t addr, uint8_t reg, uint8_t val)
 {
-	uint16_t status = 0, soc = 0, vcell = 0, avg = 0, ok16 = 0, dtls16 = 0;
+	bool ok = d2s_bb_start() && d2s_bb_put((uint8_t)(addr << 1)) &&
+	    d2s_bb_put(reg) && d2s_bb_put(val);
+	if (!d2s_batt_stuck) {
+		d2s_bb_mode(D2S_BATT_SDA, 1);
+		d2s_bb_scl_rel();
+		d2s_bb_mode(D2S_BATT_SDA, 0);
+		if (!d2s_bb_high(D2S_BATT_SDA)) {
+			d2s_batt_stuck = true;
+		}
+	}
+	if (d2s_batt_stuck) {
+		d2s_bb_mode(D2S_BATT_SDA, 0);
+		d2s_bb_mode(D2S_BATT_SCL, 0);
+		return false;
+	}
+	return ok;
+}
+
+static bool
+d2s_bb_begin(uint32_t *scl_con, uint32_t *scl_dat, uint32_t *sda_con, uint32_t *sda_dat)
+{
 	if (d2s_batt_dead) {
-		return -1;
+		return false;
 	}
 	if (!d2s_cmgp) {
 		d2s_cmgp = ml_io_map(D2S_CMGP_PA, 0x1000);
 		if (!d2s_cmgp) {
 			d2s_batt_dead = true;
-			return -1;
+			return false;
 		}
 	}
-	uint32_t scl_con = d2s_bb_rd(D2S_BATT_SCL);
-	uint32_t scl_dat = d2s_bb_rd(D2S_BATT_SCL + 4);
-	uint32_t sda_con = d2s_bb_rd(D2S_BATT_SDA);
-	uint32_t sda_dat = d2s_bb_rd(D2S_BATT_SDA + 4);
+	*scl_con = d2s_bb_rd(D2S_BATT_SCL);
+	*scl_dat = d2s_bb_rd(D2S_BATT_SCL + 4);
+	*sda_con = d2s_bb_rd(D2S_BATT_SDA);
+	*sda_dat = d2s_bb_rd(D2S_BATT_SDA + 4);
 	d2s_batt_stuck = false;
 	d2s_bb_mode(D2S_BATT_SDA, 0);
 	d2s_bb_mode(D2S_BATT_SCL, 0);
 	if (!d2s_bb_high(D2S_BATT_SCL) || !d2s_bb_high(D2S_BATT_SDA)) {
 		d2s_batt_dead = true;
 		printf("D2S BATTERY: bus held low, disabled\n");
-		return -1;
+		return false;
 	}
-	d2s_bb_wr(D2S_BATT_SCL + 4, scl_dat & ~1u);
-	d2s_bb_wr(D2S_BATT_SDA + 4, sda_dat & ~1u);
+	d2s_bb_wr(D2S_BATT_SCL + 4, *scl_dat & ~1u);
+	d2s_bb_wr(D2S_BATT_SDA + 4, *sda_dat & ~1u);
+	return true;
+}
 
-	bool ok = d2s_bb_read(S8BAT_FG, 0x00, 2, &status) &&
-	    d2s_bb_read(S8BAT_FG, 0x06, 2, &soc) &&
-	    d2s_bb_read(S8BAT_FG, 0x09, 2, &vcell) &&
-	    d2s_bb_read(S8BAT_FG, 0x0b, 2, &avg) &&
-	    d2s_bb_read(S8BAT_CHG, 0xb2, 1, &ok16) &&
-	    d2s_bb_read(S8BAT_CHG, 0xb4, 1, &dtls16);
-
+static bool
+d2s_bb_end(uint32_t scl_con, uint32_t scl_dat, uint32_t sda_con, uint32_t sda_dat)
+{
 	if (d2s_batt_stuck) {
 		d2s_batt_dead = true;
-		printf("D2S BATTERY: bus stuck during read, disabled\n");
-		return -1;
+		printf("D2S BATTERY: bus stuck during xfer, disabled\n");
+		return false;
 	}
 	if ((scl_con & 0xfu) == 1u) {
 		d2s_bb_wr(D2S_BATT_SCL + 4, scl_dat);
@@ -1183,6 +1210,78 @@ dreamlte_battery_read(unsigned *percent, unsigned *mv, int *ma,
 	}
 	d2s_bb_wr(D2S_BATT_SCL, scl_con);
 	d2s_bb_wr(D2S_BATT_SDA, sda_con);
+	return true;
+}
+
+static bool
+d2s_chg_apply_boost1500(uint16_t *c00_out, uint16_t *c02_out, uint16_t *c09_out)
+{
+	uint16_t c00 = 0, c02 = 0, c09 = 0;
+	bool ok = d2s_bb_read(S8BAT_CHG, 0xb7, 1, &c00) &&
+	    d2s_bb_read(S8BAT_CHG, 0xb9, 1, &c02) &&
+	    d2s_bb_write(S8BAT_CHG, 0xbd, 0x0cu);
+	if (ok) {
+		uint8_t n00 = (uint8_t)((c00 & ~0x1fu) | 0x05u);
+		uint8_t n02 = (uint8_t)((c02 & 0xc0u) | 0x1eu);
+		ok = d2s_bb_write(S8BAT_CHG, 0xb7, n00) &&
+		    d2s_bb_write(S8BAT_CHG, 0xb9, n02) &&
+		    d2s_bb_write(S8BAT_CHG, 0xc0, 0x3cu) &&
+		    d2s_bb_write(S8BAT_CHG, 0xbd, 0x00u) &&
+		    d2s_bb_read(S8BAT_CHG, 0xb7, 1, &c00) &&
+		    d2s_bb_read(S8BAT_CHG, 0xb9, 1, &c02) &&
+		    d2s_bb_read(S8BAT_CHG, 0xc0, 1, &c09);
+	}
+	if (c00_out) *c00_out = c00;
+	if (c02_out) *c02_out = c02;
+	if (c09_out) *c09_out = c09;
+	return ok;
+}
+
+int
+dreamlte_battery_read(unsigned *percent, unsigned *mv, int *ma,
+    int *external, int *charging, int *full)
+{
+	static bool d2s_chg_logged = false;
+	uint16_t status = 0, soc = 0, vcell = 0, avg = 0, ok16 = 0, dtls16 = 0;
+	uint32_t scl_con = 0, scl_dat = 0, sda_con = 0, sda_dat = 0;
+	lck_mtx_lock(&d2s_batt_lck);
+	if (!d2s_bb_begin(&scl_con, &scl_dat, &sda_con, &sda_dat)) {
+		lck_mtx_unlock(&d2s_batt_lck);
+		return -1;
+	}
+
+	bool ok = d2s_bb_read(S8BAT_FG, 0x00, 2, &status) &&
+	    d2s_bb_read(S8BAT_FG, 0x06, 2, &soc) &&
+	    d2s_bb_read(S8BAT_FG, 0x09, 2, &vcell) &&
+	    d2s_bb_read(S8BAT_FG, 0x0b, 2, &avg) &&
+	    d2s_bb_read(S8BAT_CHG, 0xb2, 1, &ok16) &&
+	    d2s_bb_read(S8BAT_CHG, 0xb4, 1, &dtls16);
+
+	if (ok && (ok16 & 0x60u) != 0) {
+		uint16_t c00 = 0, c02 = 0, c09 = 0;
+		if (d2s_bb_read(S8BAT_CHG, 0xb7, 1, &c00) &&
+		    d2s_bb_read(S8BAT_CHG, 0xb9, 1, &c02) &&
+		    d2s_bb_read(S8BAT_CHG, 0xc0, 1, &c09)) {
+			if ((c00 & 0x10u) != 0 || (c00 & 0x0fu) != 0x05u ||
+			    (dtls16 & 0x0fu) == 0x0bu || (c09 & 0xffu) < 0x3cu ||
+			    (c02 & 0x3fu) < 0x1eu) {
+				if (d2s_chg_apply_boost1500(&c00, &c02, &c09)) {
+					(void)d2s_bb_read(S8BAT_CHG, 0xb4, 1, &dtls16);
+					if (!d2s_chg_logged) {
+						d2s_chg_logged = true;
+						printf("D2S BATTERY: auto-charge enabled (00=%02x 02=%02x 09=%02x)\n",
+						    (unsigned)c00, (unsigned)c02, (unsigned)c09);
+					}
+				}
+			}
+		}
+	}
+
+	if (!d2s_bb_end(scl_con, scl_dat, sda_con, sda_dat)) {
+		lck_mtx_unlock(&d2s_batt_lck);
+		return -1;
+	}
+	lck_mtx_unlock(&d2s_batt_lck);
 	if (!ok || (status & 8u)) {
 		return -1;
 	}
@@ -1200,6 +1299,203 @@ dreamlte_battery_read(unsigned *percent, unsigned *mv, int *ma,
 	*full = *external && (state == 3 || state == 4);
 	return 0;
 }
+
+static int
+sysctl_d2s_batt_stat(__unused struct sysctl_oid *oidp, __unused void *arg1,
+    __unused int arg2, struct sysctl_req *req)
+{
+	char out[256];
+	uint16_t status = 0, soc = 0, vcell = 0, cur = 0, avg = 0;
+	uint16_t ok16 = 0, d0 = 0, d1 = 0, d2 = 0;
+	uint16_t c00 = 0, c01 = 0, c02 = 0, c03 = 0, c04 = 0, c06 = 0;
+	uint16_t c09 = 0, c10 = 0, c11 = 0, c12 = 0;
+	uint32_t scl_con = 0, scl_dat = 0, sda_con = 0, sda_dat = 0;
+
+	lck_mtx_lock(&d2s_batt_lck);
+	if (!d2s_bb_begin(&scl_con, &scl_dat, &sda_con, &sda_dat)) {
+		bool stuck = d2s_batt_stuck;
+		bool dead = d2s_batt_dead;
+		lck_mtx_unlock(&d2s_batt_lck);
+		snprintf(out, sizeof(out), "error: dead=%d stuck=%d", dead ? 1 : 0, stuck ? 1 : 0);
+		return sysctl_io_string(req, out, sizeof(out), 0, NULL);
+	}
+
+	bool fg_ok = d2s_bb_read(S8BAT_FG, 0x00, 2, &status) &&
+	    d2s_bb_read(S8BAT_FG, 0x06, 2, &soc) &&
+	    d2s_bb_read(S8BAT_FG, 0x09, 2, &vcell) &&
+	    d2s_bb_read(S8BAT_FG, 0x0a, 2, &cur) &&
+	    d2s_bb_read(S8BAT_FG, 0x0b, 2, &avg);
+	bool chg_ok = d2s_bb_read(S8BAT_CHG, 0xb2, 1, &ok16) &&
+	    d2s_bb_read(S8BAT_CHG, 0xb3, 1, &d0) &&
+	    d2s_bb_read(S8BAT_CHG, 0xb4, 1, &d1) &&
+	    d2s_bb_read(S8BAT_CHG, 0xb5, 1, &d2) &&
+	    d2s_bb_read(S8BAT_CHG, 0xb7, 1, &c00) &&
+	    d2s_bb_read(S8BAT_CHG, 0xb8, 1, &c01) &&
+	    d2s_bb_read(S8BAT_CHG, 0xb9, 1, &c02) &&
+	    d2s_bb_read(S8BAT_CHG, 0xba, 1, &c03) &&
+	    d2s_bb_read(S8BAT_CHG, 0xbb, 1, &c04) &&
+	    d2s_bb_read(S8BAT_CHG, 0xbd, 1, &c06) &&
+	    d2s_bb_read(S8BAT_CHG, 0xc0, 1, &c09) &&
+	    d2s_bb_read(S8BAT_CHG, 0xc1, 1, &c10) &&
+	    d2s_bb_read(S8BAT_CHG, 0xc2, 1, &c11) &&
+	    d2s_bb_read(S8BAT_CHG, 0xc3, 1, &c12);
+
+	bool end_ok = d2s_bb_end(scl_con, scl_dat, sda_con, sda_dat);
+	lck_mtx_unlock(&d2s_batt_lck);
+
+	if (!end_ok || !fg_ok || !chg_ok) {
+		snprintf(out, sizeof(out), "xfer_err fg=%d chg=%d end=%d status=%04x",
+		    fg_ok ? 1 : 0, chg_ok ? 1 : 0, end_ok ? 1 : 0, status);
+		return sysctl_io_string(req, out, sizeof(out), 0, NULL);
+	}
+
+	unsigned pct = (unsigned)soc >> 8;
+	unsigned mv = (unsigned)vcell * 5u / 64u;
+	int cur_ma = (int)((int16_t)cur) * 3125 / 10000;
+	int avg_ma = (int)((int16_t)avg) * 3125 / 10000;
+	snprintf(out, sizeof(out),
+	    "soc=%u%% mv=%u cur=%d avg=%d ok=%02x dtls=%02x,%02x,%02x "
+	    "cnfg(00=%02x 01=%02x 02=%02x 03=%02x 04=%02x 06=%02x 09=%02x 10=%02x 11=%02x 12=%02x)",
+	    pct > 100 ? 100 : pct, mv, cur_ma, avg_ma,
+	    (unsigned)ok16, (unsigned)d0, (unsigned)d1, (unsigned)d2,
+	    (unsigned)c00, (unsigned)c01, (unsigned)c02, (unsigned)c03, (unsigned)c04,
+	    (unsigned)c06, (unsigned)c09, (unsigned)c10, (unsigned)c11, (unsigned)c12);
+	return sysctl_io_string(req, out, sizeof(out), 0, NULL);
+}
+
+static bool
+d2s_parse_hex8(const char *s, uint8_t *out)
+{
+	unsigned val = 0;
+	if (!s || !*s) {
+		return false;
+	}
+	if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+		s += 2;
+	}
+	if (!*s) {
+		return false;
+	}
+	for (; *s; s++) {
+		unsigned d;
+		if (*s >= '0' && *s <= '9') {
+			d = (unsigned)(*s - '0');
+		} else if (*s >= 'a' && *s <= 'f') {
+			d = (unsigned)(*s - 'a' + 10);
+		} else if (*s >= 'A' && *s <= 'F') {
+			d = (unsigned)(*s - 'A' + 10);
+		} else {
+			return false;
+		}
+		val = (val << 4) | d;
+		if (val > 0xffu) {
+			return false;
+		}
+	}
+	*out = (uint8_t)val;
+	return true;
+}
+
+static int
+sysctl_d2s_chg_cmd(__unused struct sysctl_oid *oidp, __unused void *arg1,
+    __unused int arg2, struct sysctl_req *req)
+{
+	char buf[48];
+	int changed = 0;
+
+	lck_mtx_lock(&d2s_batt_lck);
+	snprintf(buf, sizeof(buf), "%s", d2s_chg_last);
+	lck_mtx_unlock(&d2s_batt_lck);
+
+	if (!req->newptr) {
+		return sysctl_io_string(req, d2s_chg_last, sizeof(d2s_chg_last), 0, NULL);
+	}
+
+	int err = sysctl_io_string(req, buf, sizeof(buf), 1, &changed);
+	if (err || !changed) {
+		return err;
+	}
+	size_t blen = strlen(buf);
+	while (blen > 0 && (buf[blen - 1] == '\n' || buf[blen - 1] == '\r' || buf[blen - 1] == ' ')) {
+		buf[--blen] = '\0';
+	}
+
+	uint32_t scl_con = 0, scl_dat = 0, sda_con = 0, sda_dat = 0;
+	lck_mtx_lock(&d2s_batt_lck);
+	if (!d2s_bb_begin(&scl_con, &scl_dat, &sda_con, &sda_dat)) {
+		snprintf(d2s_chg_last, sizeof(d2s_chg_last), "err: bus dead=%d stuck=%d",
+		    d2s_batt_dead ? 1 : 0, d2s_batt_stuck ? 1 : 0);
+		lck_mtx_unlock(&d2s_batt_lck);
+		return EIO;
+	}
+
+	bool ok = false;
+	if (strcmp(buf, "wdt_off") == 0) {
+		uint16_t c00 = 0, c00_after = 0;
+		ok = d2s_bb_read(S8BAT_CHG, 0xb7, 1, &c00) &&
+		    d2s_bb_write(S8BAT_CHG, 0xbd, 0x0cu);
+		if (ok) {
+			uint8_t n00 = (uint8_t)((c00 & ~0x1fu) | 0x05u);
+			ok = d2s_bb_write(S8BAT_CHG, 0xb7, n00) &&
+			    d2s_bb_write(S8BAT_CHG, 0xbd, 0x00u) &&
+			    d2s_bb_read(S8BAT_CHG, 0xb7, 1, &c00_after);
+		}
+		snprintf(d2s_chg_last, sizeof(d2s_chg_last), "wdt_off ok=%d 00:%02x->%02x",
+		    ok ? 1 : 0, (unsigned)c00, (unsigned)c00_after);
+	} else if (strcmp(buf, "boost1500") == 0) {
+		uint16_t c00 = 0, c02 = 0, c09 = 0;
+		ok = d2s_chg_apply_boost1500(&c00, &c02, &c09);
+		snprintf(d2s_chg_last, sizeof(d2s_chg_last), "boost1500 ok=%d 00=%02x 02=%02x 09=%02x",
+		    ok ? 1 : 0, (unsigned)c00, (unsigned)c02, (unsigned)c09);
+	} else if (strncmp(buf, "raw ", 4) == 0) {
+		char *p = buf + 4;
+		while (*p == ' ') p++;
+		char *sp = strchr(p, ' ');
+		uint8_t reg = 0, val = 0;
+		if (sp) {
+			*sp = '\0';
+			char *vp = sp + 1;
+			while (*vp == ' ') vp++;
+			if (d2s_parse_hex8(p, &reg) && d2s_parse_hex8(vp, &val) &&
+			    reg >= 0xb7u && reg <= 0xc3u) {
+				uint16_t rback = 0;
+				ok = (reg == 0xbdu || d2s_bb_write(S8BAT_CHG, 0xbd, 0x0cu)) &&
+				    d2s_bb_write(S8BAT_CHG, reg, val) &&
+				    (reg == 0xbdu || d2s_bb_write(S8BAT_CHG, 0xbd, 0x00u)) &&
+				    d2s_bb_read(S8BAT_CHG, reg, 1, &rback);
+				snprintf(d2s_chg_last, sizeof(d2s_chg_last), "raw %02x=%02x ok=%d rb=%02x",
+				    reg, val, ok ? 1 : 0, (unsigned)rback);
+			} else {
+				(void)d2s_bb_end(scl_con, scl_dat, sda_con, sda_dat);
+				snprintf(d2s_chg_last, sizeof(d2s_chg_last), "raw invalid range (0xb7..0xc3)");
+				lck_mtx_unlock(&d2s_batt_lck);
+				return EINVAL;
+			}
+		} else {
+			(void)d2s_bb_end(scl_con, scl_dat, sda_con, sda_dat);
+			snprintf(d2s_chg_last, sizeof(d2s_chg_last), "usage: raw <reg_hex> <val_hex>");
+			lck_mtx_unlock(&d2s_batt_lck);
+			return EINVAL;
+		}
+	} else {
+		(void)d2s_bb_end(scl_con, scl_dat, sda_con, sda_dat);
+		snprintf(d2s_chg_last, sizeof(d2s_chg_last), "unknown cmd (use wdt_off, boost1500, raw)");
+		lck_mtx_unlock(&d2s_batt_lck);
+		return EINVAL;
+	}
+
+	bool end_ok = d2s_bb_end(scl_con, scl_dat, sda_con, sda_dat);
+	lck_mtx_unlock(&d2s_batt_lck);
+	return (ok && end_ok) ? 0 : EIO;
+}
+
+SYSCTL_PROC(_kern, OID_AUTO, d2s_batt_stat,
+    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED,
+    0, 0, sysctl_d2s_batt_stat, "A", "MAX77705 fuel gauge and charger register status");
+
+SYSCTL_PROC(_kern, OID_AUTO, d2s_chg_cmd,
+    CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
+    0, 0, sysctl_d2s_chg_cmd, "A", "MAX77705 opt-in charger control");
 #else
 static bool
 s8bat_read16(unsigned addr, uint8_t reg, uint16_t *value)
@@ -1551,12 +1847,14 @@ d2s_spen_thread(void *arg __unused, wait_result_t wr __unused)
 
 	bool down = false;
 	uint16_t last_x = 0, last_y = 0;
-	unsigned pkt_logged = 0, errs = 0;
+	unsigned pkt_logged = 0, errs = 0, idle_polls = 0;
 	for (;;) {
 		if (sp_rd(alive, D2S_GPA0_DAT) & 1u) {
-			d2s_spen_wait(4);
+			if (idle_polls < 1000) idle_polls++;
+			d2s_spen_wait(idle_polls > 125 ? 25 : 4);
 			continue;
 		}
+		idle_polls = 0;
 		uint8_t buf[17] = {0};
 		if (!sp_i2c_xfer(&wac_bus, D2S_WACOM_ADDR, NULL, 0, buf, 17)) {
 			if (++errs <= 8) {

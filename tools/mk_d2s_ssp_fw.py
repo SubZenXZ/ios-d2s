@@ -4,8 +4,9 @@ import pathlib
 import re
 import sys
 
-src = pathlib.Path("other_folders/d2s_vendor_fw/ssp_fw/bbd_patch.bin")
-dst = pathlib.Path("other_folders/d2s_vendor_fw/ssp_fw/bcm_sensorhub_a1.bin")
+src = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path("other_folders/d2s_vendor_fw/ssp_fw/bbd_patch.bin")
+dst = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else pathlib.Path("other_folders/d2s_vendor_fw/ssp_fw/bcm_sensorhub_a1.bin")
+dst.parent.mkdir(parents=True, exist_ok=True)
 
 raw = src.read_bytes()
 for tag in (b"FormatVersion", b"Crc", b"BlobLength", b"AsicVersion", b"PatchLevel",

@@ -11,6 +11,7 @@ static int is_printable_str(const char *buf, size_t len) {
 	if (n == 0) return 0;
 	for (size_t i = 0; i < n; i++) {
 		unsigned char c = (unsigned char)buf[i];
+		if (c == '\n' || c == '\r' || c == '\t') continue;
 		if (c < 0x20 || c > 0x7e) return 0;
 	}
 	return 1;
@@ -26,14 +27,16 @@ static int read_sysctl(const char *name) {
 		printf("%s: (empty)\n", name);
 		return 0;
 	}
-	char *buf = malloc(sz + 1);
+	size_t cap = sz + 256;
+	char *buf = malloc(cap + 1);
 	if (!buf) return 1;
-	memset(buf, 0, sz + 1);
-	if (sysctlbyname(name, buf, &sz, NULL, 0) != 0) {
+	memset(buf, 0, cap + 1);
+	if (sysctlbyname(name, buf, &cap, NULL, 0) != 0) {
 		fprintf(stderr, "sysctlbyname(%s): %s\n", name, strerror(errno));
 		free(buf);
 		return 1;
 	}
+	sz = cap;
 	if (sz == sizeof(int32_t) && !is_printable_str(buf, sz)) {
 		int32_t v = 0;
 		memcpy(&v, buf, sizeof(v));
@@ -49,10 +52,10 @@ static int read_sysctl(const char *name) {
 	return 0;
 }
 
-static int write_sysctl_int(const char *arg) {
+static int write_sysctl(const char *arg, int force_str) {
 	const char *eq = strchr(arg, '=');
-	if (!eq || eq == arg || eq[1] == '\0') {
-		fprintf(stderr, "usage: d2s-sysctl -w name=intval\n");
+	if (!eq || eq == arg) {
+		fprintf(stderr, "usage: d2s-sysctl [-w|-s] name=val\n");
 		return 1;
 	}
 	char name[256];
@@ -61,23 +64,39 @@ static int write_sysctl_int(const char *arg) {
 	memcpy(name, arg, nlen);
 	name[nlen] = '\0';
 
-	int32_t val = (int32_t)strtol(eq + 1, NULL, 0);
-	if (sysctlbyname(name, NULL, NULL, &val, sizeof(val)) != 0) {
-		fprintf(stderr, "sysctlbyname(-w %s=%d): %s\n", name, val, strerror(errno));
+	const char *rhs = eq + 1;
+	char *end = NULL;
+	long v = strtol(rhs, &end, 0);
+	if (!force_str && rhs[0] != '\0' && end != rhs && *end == '\0') {
+		int32_t val = (int32_t)v;
+		if (sysctlbyname(name, NULL, NULL, &val, sizeof(val)) == 0) {
+			printf("%s -> %d\n", name, val);
+			return 0;
+		}
+		if (errno != EINVAL) {
+			fprintf(stderr, "sysctlbyname(-w %s=%d): %s\n", name, val, strerror(errno));
+			return 1;
+		}
+	}
+
+	if (sysctlbyname(name, NULL, NULL, (void *)rhs, strlen(rhs) + 1) != 0) {
+		fprintf(stderr, "sysctlbyname(%s %s=%s): %s\n",
+		    force_str ? "-s" : "-w", name, rhs, strerror(errno));
 		return 1;
 	}
-	printf("%s -> %d\n", name, val);
+	printf("%s -> %s\n", name, rhs);
 	return 0;
 }
 
 int main(int argc, char **argv) {
 	if (argc < 2) {
-		fprintf(stderr, "usage: %s [-w name=intval | name ...]\n", argv[0]);
+		fprintf(stderr, "usage: %s [-w name=val | -s name=str | name ...]\n", argv[0]);
 		return 1;
 	}
-	if (strcmp(argv[1], "-w") == 0) {
+	if (strcmp(argv[1], "-w") == 0 || strcmp(argv[1], "-s") == 0) {
+		int force_str = (strcmp(argv[1], "-s") == 0);
 		int rc = 0;
-		for (int i = 2; i < argc; i++) rc |= write_sysctl_int(argv[i]);
+		for (int i = 2; i < argc; i++) rc |= write_sysctl(argv[i], force_str);
 		return rc;
 	}
 	int rc = 0;

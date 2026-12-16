@@ -203,6 +203,7 @@ static LCK_GRP_DECLARE(apple80211_lock_group, "hakios-apple80211");
 static LCK_MTX_DECLARE(apple80211_lock, &apple80211_lock_group);
 static unsigned result_next;                    /* which of what the last scan heard a SCAN_RESULT request gets next */
 static uint32_t join_result;                    /* of the last join asked for: 0 while it runs, then Apple80211's number */
+static char wifi_country[4] = "TR";
 
 /* ---- channels ---------------------------------------------------------------------------------------- */
 
@@ -326,6 +327,20 @@ get(struct apple80211req *request)
 	case 15:                                /* the mode: a station (APPLE80211_M_STA) */
 		request->req_val = 1;
 		return 0;
+	case 28:                                /* APPLE80211_IOC_LOCALE */
+		request->req_val = 1;
+		return 0;
+	case 51: {                              /* APPLE80211_IOC_COUNTRY_CODE */
+		struct {
+			uint32_t version;
+			char cc[4];
+		} answer = { .version = 1 };
+
+		lck_mtx_lock(&apple80211_lock);
+		memcpy(answer.cc, wifi_country, sizeof(answer.cc));
+		lck_mtx_unlock(&apple80211_lock);
+		return give(request, &answer, sizeof(answer));
+	}
 	case 27:
 	case 254: {                             /* the channels the radio may tune to */
 		struct apple80211_channels *answer;
@@ -600,6 +615,29 @@ set(const struct apple80211req *request, char *said, size_t said_size)
 	}
 	case 10:
 		return set_scan(request, said, said_size);
+	case 28:                                /* APPLE80211_IOC_LOCALE */
+	case 365:                               /* APPLE80211_IOC_DISPLAY_STATE */
+	case 383:                               /* APPLE80211_IOC_SET_PROPERTY */
+		return 0;
+	case 51: {                              /* APPLE80211_IOC_COUNTRY_CODE */
+		struct {
+			uint32_t version;
+			char cc[4];
+		} asked = { 0 };
+		int err;
+
+		if (request->req_len >= sizeof(asked) &&
+		    (err = copyin(request->req_data, &asked, sizeof(asked))) != 0) {
+			return err;
+		}
+		if (request->req_len >= sizeof(asked) && asked.cc[0] != '\0') {
+			lck_mtx_lock(&apple80211_lock);
+			memcpy(wifi_country, asked.cc, 3);
+			wifi_country[3] = '\0';
+			lck_mtx_unlock(&apple80211_lock);
+		}
+		return 0;
+	}
 	case 564:                               /* B1L-0209: APPLE80211_IOC_FILTER_MONITOR_EVENTS. Refused, wifid's */
 		return 0;                       /* WiFiDeviceScheduleWithQueue stops before its configd store: no IPv4 seen, "not routable" */
 	default:

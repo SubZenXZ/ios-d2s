@@ -20,12 +20,15 @@ logs/
 payload*.bin
 kblob*.bin
 boot*.img
+d2s-userspace-bundle*.tar.gz
 d2s_v*_files.bin
 files_*.bin
 d2s_smp*.adt
 d2s_v*.adt
+!d2s_v92_4gb.adt
 xnu_out/
 *.key
 *ed25519*
 wifi.conf
 last_join.bin
+.DS_Store

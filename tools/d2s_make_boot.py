@@ -21,9 +21,11 @@ DEFAULT_CMDLINE = (
     "debug=0xc serial=3 cpus=3 keepsyms=1 -noprogress rd=ufsroot0 "
     "ufsroot=iosroot unentitled_ios_sim_launch=1 ignition_level=1 "
     "wdt_test=no_user_checkin ufsrw=1 rootrw=1 launchd_unsecure_cache=1 "
-    "wdt=-1 a5fb_noconsole=1 sweetfb_hz=60 a5keys=1 s8touch=1 "
-    "sweetbattery=1 cs_enforcement_disable=1 amfi_get_out_of_my_way=1 "
-    "d2sfb_scale=1 d2senv=backboardd,SpringBoard:DYLD_INSERT_LIBRARIES=/usr/lib/libd2s-eagl-a3b176cc.dylib"
+    "wdt=-1 a5fb_noconsole=1 sweetfb_hz=60 d2sfb_scale=1 b2l_fb_zc=0 "
+    "a5keys=1 s8touch=1 sweetbattery=1 cs_enforcement_disable=1 "
+    "amfi_get_out_of_my_way=1 d2s_wall=1 d2s_ssh=1 d2s_spen=1 d2s_bt=1 "
+    "b2l_bt=4 d2s_shub=6 "
+    "d2senv=SpringBoard:DYLD_INSERT_LIBRARIES=/usr/lib/libd2s-eagl-a3b176cc.dylib:/usr/local/lib/d2s-metal/libd2s-springboard.dylib"
 )
 
 def run(cmd, cwd=None):
@@ -67,9 +69,13 @@ def main():
         sys.exit(f"Error: {shim_img} does not exist. Run build.sh inside shim/d2s.")
 
     # 2. Build ADT
+    default_adt = REPO_ROOT / "d2s_v92_4gb.adt"
     if args.adt:
         adt_path = args.adt
         print(f"[*] Step 2: Using Apple Device Tree {adt_path}")
+    elif args.canvas == "1125x2436" and default_adt.exists():
+        adt_path = default_adt
+        print(f"[*] Step 2: Using default production ADT {adt_path}")
     else:
         raw_adt = REPO_ROOT / "d2s.adt"
         adt_path = REPO_ROOT / "d2s_smp.adt"

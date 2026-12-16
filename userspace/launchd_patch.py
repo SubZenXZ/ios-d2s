@@ -13,6 +13,10 @@ def main():
         d = plistlib.load(f)
 
     ld = d.setdefault("LaunchDaemons", {})
+    # Remove fairplayd.H2 (crash-loops every 10s without FairPlay HW and stalls
+    # mach_msg callers such as Settings -> General -> iPhone Storage forever).
+    ld.pop("/System/Library/LaunchDaemons/com.apple.fairplayd.H2.plist", None)
+    ld.pop("/System/Library/LaunchDaemons/com.apple.fairplaydeviceidentityd.plist", None)
     cc_key = "/System/Library/LaunchDaemons/com.d2s.commcenter.plist"
     ld[cc_key] = {
         "Label": "com.d2s.commcenter",

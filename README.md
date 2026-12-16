@@ -4,7 +4,7 @@
 
 This repository (`d2s-bringup` branch) builds on the Exynos XNU bring-up (`ios-a5xelte` / `ios-galaxy-s8` / `ios-sweet`) to run native **iOS 16.7.16** userland (`launchd`, system daemons, `backboardd`, `SpringBoard`) on the **Galaxy Note 10+**, advertising `iPhone10,3` / `D22AP` on a read/write Journaled HFS+ dual-boot partition (`iosroot` / `sda33`, leaving Android `userdata` intact).
 
-> ⚠️ Experimental hardware bring-up. Security is relaxed for research (permissive AMFI/sandbox, development KeyStore). Proprietary Samsung vendor firmware blobs, Apple IPSW assets, partition dumps, and SSH keys are intentionally excluded from this repository. See **[D2S_GUIDE.md](D2S_GUIDE.md)** for full architecture details.
+> ⚠️ Experimental hardware bring-up. Security is relaxed for research (permissive AMFI/sandbox, development KeyStore). Proprietary Samsung vendor firmware blobs, Apple IPSW assets, partition dumps, and SSH keys are intentionally excluded from this repository. See **[D2S_GUIDE.md](D2S_GUIDE.md)** for full architecture details and **[D2S_FIX_ALL_GUIDE.md](D2S_FIX_ALL_GUIDE.md)** for the one-command GPU/Audio/Wi-Fi/BT/SensorHub setup (`tools/d2s_fix_all.sh`).
 
 ## What works (Galaxy Note 10+ / `d2s`)
 
@@ -20,7 +20,7 @@ This repository (`d2s-bringup` branch) builds on the Exynos XNU bring-up (`ios-a
 | Battery / Fuel Gauge | **Working** | MAX77705 read-only GPIO bit-bang driver. |
 | SSH & IPA Sideloading | **Working** | Dropbear SSH over Wi-Fi + decrypted `.ipa` signing/sideloading via [`tools/d2s-install-ipa.sh`](tools/d2s-install-ipa.sh). |
 | Screen Rotation | **WIP** | Kernel orientation tracking is live in `d2s_ssp.c`; safe userspace `CMDeviceOrientationManager` injection without hanging `backboardd` is in progress. |
-| Cellular Modem (`S5100`) | **WIP** | Exynos `S5100` `radio` TOC layout and `SPI` + `PCIe1` / GPIO hardware mapping ready; modem boot & RIL bring-up next. |
+| Cellular Modem (`S5000AP`) | **Phase 2** | `sweet_ufs` read-only `radio` TOC/loader + [`xnu/d2s/bsd/dev/d2s_modem.c`](xnu/d2s/bsd/dev/d2s_modem.c) SMC/PMU/`sec_check`/boot verified (`ap2cp_cfg=1`, `issr3=0x2`); RIL/MBIM data plane next. |
 | Control Center polish | **WIP** | Remaining UI glyph refinements. |
 
 ## How it boots (`d2s`)
@@ -37,7 +37,7 @@ S-Boot (stock Samsung bootloader, EL1, MMU off)
 
 | Path | What it is |
 | --- | --- |
-| [`xnu/d2s/`](xnu/d2s/) | Note 10+ (`d2s`) XNU kernel sources (`d2s_exynos_spi`, `d2s_ssp`, `d2s_sensors`, `d2s_gpu`, `d2s_mali_hakios`, `b2l_hakios_sta`, `d2s_files`, `B2LWifi`) |
+| [`xnu/d2s/`](xnu/d2s/) | Note 10+ (`d2s`) XNU kernel sources (`d2s_exynos_spi`, `d2s_ssp`, `d2s_sensors`, `d2s_gpu`, `d2s_mali_hakios`, `d2s_modem`, `sweet_ufs`, `b2l_hakios_sta`, `d2s_files`, `B2LWifi`, and `xnu_core_changes.patch`) |
 | [`xnu/patches/`](xnu/patches/) | XNU board/platform patches (`0125-d2s-*` through `0134-d2s-*`, plus upstream S8/A5 patches) |
 | [`userspace/`](userspace/) | Native iOS helpers and UI/graphics/Wi-Fi shims (`d2s_commcenter`, `d2s_metal_plugin`, `d2s_springboard`, `eagl_d2s`, `d2s_drm`, `d2s_sysctl`, `d2s_util`, `d2s_bluetool`) |
 | [`shim/d2s/`](shim/d2s/) | EL1 pre-boot shim loader (`loader.c`, `start.S`, UFS/SMP/touch/PMIC probes) |

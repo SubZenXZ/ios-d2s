@@ -28,10 +28,10 @@ index 4b8316078..8617e614a 100644
  # Directories for mig generated files
  #
 diff --git a/bsd/conf/files b/bsd/conf/files
-index 44274016a..d04e1a955 100644
+index 44274016a..33f47651d 100644
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -104,6 +104,26 @@ bsd/dev/dtrace/fasttrap.c		optional config_dtrace
+@@ -104,6 +104,28 @@ bsd/dev/dtrace/fasttrap.c		optional config_dtrace
  bsd/dev/random/randomdev.c		standard
  
  bsd/dev/memdev.c			standard
@@ -42,6 +42,8 @@ index 44274016a..d04e1a955 100644
 +bsd/dev/d2s_exynos_spi.c		standard
 +bsd/dev/d2s_sensors.c			standard
 +bsd/dev/d2s_ssp.c			standard
++bsd/dev/d2s_modem.c			standard
++bsd/dev/d2s_periph.c			standard
 +bsd/dev/d2s_gpu.c			standard
 +bsd/dev/d2s_mali_hakios.c		standard
 +bsd/kern/d2s_files.c			standard
@@ -58,7 +60,7 @@ index 44274016a..d04e1a955 100644
  bsd/dev/mem.c				standard
  bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
-@@ -361,6 +381,9 @@ bsd/security/audit/audit_syscalls.c		standard
+@@ -361,6 +382,9 @@ bsd/security/audit/audit_syscalls.c		standard
  bsd/security/audit/audit_worker.c		optional config_audit
  
  bsd/pthread/pthread_shims.c		standard
@@ -68,7 +70,7 @@ index 44274016a..d04e1a955 100644
  bsd/pthread/pthread_priority.c		standard
  bsd/pthread/pthread_workqueue.c		standard
  
-@@ -378,6 +401,50 @@ bsd/kern/kern_core.c			optional config_coredump
+@@ -378,6 +402,50 @@ bsd/kern/kern_core.c			optional config_coredump
  bsd/kern/kern_credential.c		standard
  bsd/kern/kern_crossarch.c		standard
  bsd/kern/kern_cs.c			standard
