@@ -68,6 +68,13 @@ extern int d2s_read_file_buf(const char *path, void *buf, size_t cap, size_t *ou
 #define CMD_PHONE_START         0x08u
 #define CMD_PIF_INIT_DONE       0x0du
 
+/* DTB mif_pdata interrupt / shared-register numbers on Exynos 9825 */
+#define MBOX_INT_AP2CP_MSG      0u
+#define MBOX_INT_AP2CP_WAKEUP   1u
+#define MBOX_INT_AP2CP_STATUS   2u
+#define MBOX_INT_AP2CP_ACTIVE   3u
+#define MBOX_IRQ_CP2AP_MSG      0u
+
 #define SHMEM_BASE              0xf0000000ULL
 #define SHMEM_SIZE              0x0b900000u
 #define SHMEM_CP_SIZE           0x07800000u
@@ -600,6 +607,20 @@ cmd_sec_check(void)
 }
 
 static void
+mbox_ring_ap2cp(uint32_t int_num)
+{
+	mmio_wr32(mbox_va, MBOX_INTGR0, (1u << (16u + (int_num & 0xfu))));
+}
+
+static void
+mbox_send_msg(uint32_t msg)
+{
+	mmio_wr32(mbox_va, MBOX_ISSR0, msg);
+	mbox_ring_ap2cp(MBOX_INT_AP2CP_MSG);
+	modem_logf("mbox: sent msg=%08x (sr0=%08x)", msg, mmio_rd32(mbox_va, MBOX_INTSR0));
+}
+
+static void
 modem_poll_loop(vm_offset_t ipc_va, unsigned iterations, unsigned step_ms, const char *tag)
 {
 	uint32_t prev_sr1 = 0, prev_issr1 = 0, prev_issr3 = 0, prev_magic = 0, prev_access = 0;
@@ -625,18 +646,20 @@ modem_poll_loop(vm_offset_t ipc_va, unsigned iterations, unsigned step_ms, const
 		if (!ap_online_set && ((issr3 >> 1) & 0xfu) != 0u) {
 			uint32_t issr2 = mmio_rd32(mbox_va, MBOX_ISSR2) | (1u << 1);
 			mmio_wr32(mbox_va, MBOX_ISSR2, issr2);
+			mbox_ring_ap2cp(MBOX_INT_AP2CP_STATUS);
+			mbox_ring_ap2cp(MBOX_INT_AP2CP_ACTIVE);
 			ap_online_set = true;
-			modem_logf("%s@%ums: cp_status=%u -> issr2=%08x",
+			modem_logf("%s@%ums: cp_status=%u -> issr2=%08x (rang status+active)",
 			    tag, (i + 1) * step_ms, (issr3 >> 1) & 0xfu, issr2);
 		}
 		if (intsr1 & 0xffffu) {
 			mmio_wr32(mbox_va, MBOX_INTCR1, intsr1 & 0xffffu);
 			if (!init_end_sent &&
-			    (intsr1 & 0xffu) == (MASK_INT_VALID | MASK_CMD_VALID | CMD_INIT_START)) {
-				mmio_wr32(mbox_va, MBOX_INTGR0,
-				    MASK_INT_VALID | MASK_CMD_VALID | CMD_INIT_END);
+			    (intsr1 & (1u << MBOX_IRQ_CP2AP_MSG)) != 0u &&
+			    (issr1 & 0xffu) == (MASK_INT_VALID | MASK_CMD_VALID | CMD_INIT_START)) {
+				mbox_send_msg(MASK_INT_VALID | MASK_CMD_VALID | CMD_INIT_END);
 				init_end_sent = true;
-				modem_logf("%s@%ums: sent CMD_INIT_END", tag, (i + 1) * step_ms);
+				modem_logf("%s@%ums: replied CMD_INIT_END", tag, (i + 1) * step_ms);
 			}
 		}
 	}
@@ -666,10 +689,30 @@ cmd_poll(unsigned iterations, uint32_t send_cmd, const char *tag)
 		return ENOMEM;
 	}
 	if (send_cmd != 0u) {
-		mmio_wr32(mbox_va, MBOX_INTGR0, send_cmd);
-		modem_logf("%s: sent intgr0=%08x", tag, send_cmd);
+		mbox_send_msg(send_cmd);
 	}
 	modem_poll_loop(ipc_va, iterations, 20u, tag);
+	ml_io_unmap(ipc_va, PAGE_SIZE);
+	return 0;
+}
+
+static int
+cmd_ring_status(void)
+{
+	int err = ensure_pmu_mbox_mapped();
+	if (err) {
+		return err;
+	}
+	vm_offset_t ipc_va = ml_io_map_unmappable(SHMEM_IPC_PA, PAGE_SIZE, VM_WIMG_WCOMB);
+	if (!ipc_va) {
+		return ENOMEM;
+	}
+	uint32_t issr2 = mmio_rd32(mbox_va, MBOX_ISSR2) | (1u << 5) | (1u << 1);
+	mmio_wr32(mbox_va, MBOX_ISSR2, issr2);
+	mbox_ring_ap2cp(MBOX_INT_AP2CP_STATUS);
+	mbox_ring_ap2cp(MBOX_INT_AP2CP_ACTIVE);
+	modem_logf("ring_status: issr2=%08x -> rang status+active", issr2);
+	modem_poll_loop(ipc_va, 100u, 20u, "ring_status");
 	ml_io_unmap(ipc_va, PAGE_SIZE);
 	return 0;
 }
@@ -754,6 +797,7 @@ cmd_boot(void)
 		ml_io_unmap(ipc_va, PAGE_SIZE);
 		return EIO;
 	}
+	mbox_ring_ap2cp(MBOX_INT_AP2CP_ACTIVE);
 
 	modem_poll_loop(ipc_va, 100u, 20u, "boot");
 	ml_io_unmap(ipc_va, PAGE_SIZE);
@@ -894,7 +938,7 @@ sysctl_d2s_modem_cmd(__unused struct sysctl_oid *oidp, __unused void *arg1,
 	if (!req->newptr) {
 		char info[224];
 		snprintf(info, sizeof(info),
-		    "last=%s toc=%d loaded=%d sec=%d (cmds: toc,load,load_nv,cp_smc,cp_pmu,cp_init,sec_check,boot,poll,phone_start,init_end,ipc_dump,stop,clear)",
+		    "last=%s toc=%d loaded=%d sec=%d (cmds: toc,load,load_nv,cp_smc,cp_pmu,cp_init,sec_check,boot,poll,ring_status,phone_start,init_end,ipc_dump,stop,clear)",
 		    buf, toc_valid ? 1 : 0, images_loaded ? 1 : 0, sec_locked ? 1 : 0);
 		return sysctl_io_string(req, info, sizeof(info), 0, NULL);
 	}
@@ -933,6 +977,8 @@ sysctl_d2s_modem_cmd(__unused struct sysctl_oid *oidp, __unused void *arg1,
 		err = cmd_boot();
 	} else if (strcmp(buf, "poll") == 0) {
 		err = cmd_poll(150u, 0u, "poll");
+	} else if (strcmp(buf, "ring_status") == 0) {
+		err = cmd_ring_status();
 	} else if (strcmp(buf, "phone_start") == 0) {
 		err = cmd_poll(150u, MASK_INT_VALID | MASK_CMD_VALID | CMD_PHONE_START, "phone_start");
 	} else if (strcmp(buf, "init_end") == 0) {
