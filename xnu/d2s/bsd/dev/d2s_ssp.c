@@ -949,18 +949,18 @@ update_orientation_from_accel(int16_t rx, int16_t ry, int16_t rz, int32_t scale)
 		fx = x; fy = y; fz = z;
 		primed = true;
 	}
-	fx += (x - fx) / 5;
-	fy += (y - fy) / 5;
-	fz += (z - fz) / 5;
+	fx += (x - fx) / 3;
+	fy += (y - fy) / 3;
+	fz += (z - fz) / 3;
 
 	int32_t ax = fx < 0 ? -fx : fx;
 	int32_t ay = fy < 0 ? -fy : fy;
 	int32_t az = fz < 0 ? -fz : fz;
 	int o = 0;
 
-	if (ay >= ax && ay >= az && ay > 750) {
+	if (ay >= ax && ay >= az && ay > 550) {
 		o = (fy < 0) ? 1 : 2;
-	} else if (ax >= ay && ax >= az && ax > 750) {
+	} else if (ax >= ay && ax >= az && ax > 550) {
 		o = (fx < 0) ? 3 : 4;
 	} else if (az > 750) {
 		o = (fz < 0) ? 5 : 6;
@@ -973,7 +973,7 @@ update_orientation_from_accel(int16_t rx, int16_t ry, int16_t rz, int32_t scale)
 		since_us = us;
 		return;
 	}
-	if (o != last_auto_orient && (us - since_us) >= 300000u) {
+	if (o != last_auto_orient && (us - since_us) >= 150000u) {
 		last_auto_orient = o;
 		d2s_orientation_set(o);
 	}

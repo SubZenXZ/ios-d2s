@@ -19,6 +19,7 @@ on:
     branches: [main, codex/a5xelte-bringup, s8-dreamlte, d2s-bringup]
     paths:
       - "xnu/patches/**"
+      - "xnu/d2s/**"
       - ".github/workflows/xnu.yml"
 
 concurrency:
@@ -48,6 +49,35 @@ jobs:
           git -C dxb checkout -q FETCH_HEAD
           # 12.5-14.3 use the top-level patches dir; ours go next to blacktop's
           cp xnu/patches/*.patch xnu/patches/*.sh dxb/patches/
+          # Overlay the live Note 10+ (d2s) driver sources + core XNU diff after dxb applies *.patch
+          cp -R xnu/d2s dxb/d2s
+          cat > dxb/d2s/apply_overlay.sh <<'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          D2S_DIR="$(cd "$(dirname "$0")" && pwd)"
+          git checkout -- .
+          git apply "$D2S_DIR/xnu_core_changes.patch"
+          cp -R "$D2S_DIR/bsd/." bsd/
+          cp -R "$D2S_DIR/iokit/." iokit/
+          EOF
+          chmod +x dxb/d2s/apply_overlay.sh
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("dxb/build.sh")
+          src = p.read_text()
+          anchor = '        for PATCH in "${PATCH_DIR}"/*.patch; do'
+          end_anchor = '        done\n        cd "${WORK_DIR}"'
+          assert anchor in src and src.count(end_anchor) == 1, "patch loop anchor missing in dxb/build.sh"
+          hook = (
+              '        done\n'
+              '        if [ -f "${PATCH_DIR}/../d2s/apply_overlay.sh" ]; then\n'
+              '            running "Applying d2s kernel overlay"\n'
+              '            bash "${PATCH_DIR}/../d2s/apply_overlay.sh"\n'
+              '        fi\n'
+              '        cd "${WORK_DIR}"'
+          )
+          p.write_text(src.replace(end_anchor, hook, 1))
+          PY
           # libfirehose_kernel is built arm64e-only; the SWEET kernel is plain arm64
           if [ "$MACHINE_CONFIG" = A5XELTE ]; then
             # Cortex-A53 (Exynos7580 / Exynos8895) is ARMv8.0: Xcode's default
@@ -122,8 +152,9 @@ jobs:
         run: |
           mkdir -p out
           cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
+          cp d2s_v92_4gb.adt tools/d2s_merged.dtb out/ 2>/dev/null || true
           ls -la out
-          (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
+          (cd out && shasum -a 256 * > SHA256SUMS) || true
 
       - name: Check for ARMv8.1 LSE instructions (Cortex-A53 has none)
         if: always()

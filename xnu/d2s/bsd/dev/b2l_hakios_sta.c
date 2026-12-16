@@ -51,6 +51,7 @@ static struct hakios_sta_scan asked_scan_what;
 static struct hakios_sta_join asked_join_what;
 static struct hakios_sta_join standing;        /* the network joined whenever the radio comes on (ssid_length 0: none) */
 static struct hakios_sta_join fallback;        /* ... as it was before a join that has not come through yet */
+static unsigned standing_retries;              /* early-boot retry counter when standing auto-join fails */
 
 static struct hakios_sta_bss *heard;           /* by the last scan that came to an end */
 static unsigned heard_count;
@@ -137,12 +138,23 @@ sta_runs(__unused void *parameter, __unused wait_result_t result)
 			hakios_apple80211_event(HAKIOS_STA_JOIN_DONE, error);
 			if (error == 0) {
 				hakios_apple80211_event(HAKIOS_STA_LINK, 1);
+				standing_retries = 0;
 			}
 			/* a join that did not come through (a wrong passphrase) leaves things as they were: the standing network again */
 			lck_mtx_lock(&sta_lock);
 			if (error != 0 && fallback.ssid_length != 0 && !asked_join && !asked_leave && !asked_power) {
 				standing = asked_join_what = fallback;
 				asked_join = true;
+			} else if (error != 0 && fallback.ssid_length == 0 && standing.ssid_length != 0 &&
+			    !asked_join && !asked_leave && !asked_power && standing_retries < 5) {
+				standing_retries++;
+				lck_mtx_unlock(&sta_lock);
+				delay_for_interval(1500, NSEC_PER_MSEC);
+				lck_mtx_lock(&sta_lock);
+				if (standing.ssid_length != 0 && !asked_join && !asked_leave && !asked_power) {
+					asked_join_what = standing;
+					asked_join = true;
+				}
 			}
 			bzero(&fallback, sizeof(fallback));
 			lck_mtx_unlock(&sta_lock);
@@ -278,6 +290,7 @@ hakios_sta_ask_join_standing(const struct hakios_sta_join *what)
 	lck_mtx_lock(&sta_lock);
 	if (error == 0) {
 		standing = *what;
+		standing_retries = 0;
 	}
 	lck_mtx_unlock(&sta_lock);
 	return error;
@@ -315,6 +328,7 @@ hakios_sta_ask_leave(void)
 	asked_join = false;
 	bzero(&asked_join_what, sizeof(asked_join_what));
 	bzero(&fallback, sizeof(fallback));
+	standing_retries = 0;
 	lck_mtx_unlock(&sta_lock);
 	thread_wakeup((event_t)&sta_ops);
 	return 0;

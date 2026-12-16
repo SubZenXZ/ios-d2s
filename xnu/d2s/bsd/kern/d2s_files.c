@@ -670,6 +670,21 @@ static void
 files_thread(__unused void *arg, __unused wait_result_t wr)
 {
 	int waited = 0;
+	bool fw_loaded = false;
+	while (waited < 30000) {
+		if (rootvnode != NULLVP) {
+			break;
+		}
+		IOSleep(50);
+		waited += 50;
+	}
+	if (rootvnode != NULLVP) {
+		printf("D2S FILES: root mounted after %d ms, loading fw early\n", waited);
+		d2s_wifi_fw_load();
+		d2s_bt_fw_load();
+		d2s_ssp_fw_load();
+		fw_loaded = true;
+	}
 	while (waited < 120000) {
 		vnode_t root = rootvnode;
 		if (root != NULLVP && !vfs_isrdonly(vnode_mount(root))) {
@@ -687,9 +702,11 @@ files_thread(__unused void *arg, __unused wait_result_t wr)
 		if (blob != NULL && blob_size >= 16) {
 			install();
 		}
-		d2s_wifi_fw_load();
-		d2s_bt_fw_load();
-		d2s_ssp_fw_load();
+		if (!fw_loaded) {
+			d2s_wifi_fw_load();
+			d2s_bt_fw_load();
+			d2s_ssp_fw_load();
+		}
 	}
 	files_state = 1;
 }
