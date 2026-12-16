@@ -27,14 +27,16 @@ static int read_sysctl(const char *name) {
 		printf("%s: (empty)\n", name);
 		return 0;
 	}
-	char *buf = malloc(sz + 1);
+	size_t cap = sz + 256;
+	char *buf = malloc(cap + 1);
 	if (!buf) return 1;
-	memset(buf, 0, sz + 1);
-	if (sysctlbyname(name, buf, &sz, NULL, 0) != 0) {
+	memset(buf, 0, cap + 1);
+	if (sysctlbyname(name, buf, &cap, NULL, 0) != 0) {
 		fprintf(stderr, "sysctlbyname(%s): %s\n", name, strerror(errno));
 		free(buf);
 		return 1;
 	}
+	sz = cap;
 	if (sz == sizeof(int32_t) && !is_printable_str(buf, sz)) {
 		int32_t v = 0;
 		memcpy(&v, buf, sizeof(v));
