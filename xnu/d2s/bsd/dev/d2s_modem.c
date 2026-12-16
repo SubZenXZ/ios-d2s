@@ -547,6 +547,114 @@ cmd_sec_check(void)
 	return EACCES;
 }
 
+static void
+modem_poll_loop(vm_offset_t ipc_va, unsigned iterations, unsigned step_ms, const char *tag)
+{
+	uint32_t prev_sr1 = 0, prev_issr1 = 0, prev_issr3 = 0, prev_magic = 0, prev_access = 0;
+	bool init_end_sent = false;
+	bool ap_online_set = false;
+	for (unsigned i = 0; i < iterations; i++) {
+		delay_for_interval(step_ms, NSEC_PER_MSEC);
+		uint32_t intsr1 = mmio_rd32(mbox_va, MBOX_INTSR1);
+		uint32_t issr1 = mmio_rd32(mbox_va, MBOX_ISSR1);
+		uint32_t issr3 = mmio_rd32(mbox_va, MBOX_ISSR3);
+		uint32_t magic = mmio_rd32(ipc_va, 0x0);
+		uint32_t access = mmio_rd32(ipc_va, 0x4);
+		if (intsr1 != prev_sr1 || issr1 != prev_issr1 || issr3 != prev_issr3 ||
+		    magic != prev_magic || access != prev_access) {
+			modem_logf("%s@%ums: sr1=%08x issr1=%08x issr3=%08x ipc=(%08x,%08x)",
+			    tag, (i + 1) * step_ms, intsr1, issr1, issr3, magic, access);
+			prev_sr1 = intsr1;
+			prev_issr1 = issr1;
+			prev_issr3 = issr3;
+			prev_magic = magic;
+			prev_access = access;
+		}
+		if (!ap_online_set && ((issr3 >> 1) & 0xfu) != 0u) {
+			uint32_t issr2 = mmio_rd32(mbox_va, MBOX_ISSR2) | (1u << 1);
+			mmio_wr32(mbox_va, MBOX_ISSR2, issr2);
+			ap_online_set = true;
+			modem_logf("%s@%ums: cp_status=%u -> issr2=%08x",
+			    tag, (i + 1) * step_ms, (issr3 >> 1) & 0xfu, issr2);
+		}
+		if (intsr1 & 0xffffu) {
+			mmio_wr32(mbox_va, MBOX_INTCR1, intsr1 & 0xffffu);
+			if (!init_end_sent &&
+			    (intsr1 & 0xffu) == (MASK_INT_VALID | MASK_CMD_VALID | CMD_INIT_START)) {
+				mmio_wr32(mbox_va, MBOX_INTGR0,
+				    MASK_INT_VALID | MASK_CMD_VALID | CMD_INIT_END);
+				init_end_sent = true;
+				modem_logf("%s@%ums: sent CMD_INIT_END", tag, (i + 1) * step_ms);
+			}
+		}
+	}
+	modem_logf("%s(final): sr0=%08x sr1=%08x issr=(%08x,%08x,%08x,%08x) ipc=(%08x,%08x,%08x,%08x)",
+	    tag,
+	    mmio_rd32(mbox_va, MBOX_INTSR0),
+	    mmio_rd32(mbox_va, MBOX_INTSR1),
+	    mmio_rd32(mbox_va, MBOX_ISSR0),
+	    mmio_rd32(mbox_va, MBOX_ISSR1),
+	    mmio_rd32(mbox_va, MBOX_ISSR2),
+	    mmio_rd32(mbox_va, MBOX_ISSR3),
+	    mmio_rd32(ipc_va, 0x0),
+	    mmio_rd32(ipc_va, 0x4),
+	    mmio_rd32(ipc_va, 0x8),
+	    mmio_rd32(ipc_va, 0xc));
+}
+
+static int
+cmd_poll(unsigned iterations, uint32_t send_cmd, const char *tag)
+{
+	int err = ensure_pmu_mbox_mapped();
+	if (err) {
+		return err;
+	}
+	vm_offset_t ipc_va = ml_io_map_unmappable(SHMEM_IPC_PA, PAGE_SIZE, VM_WIMG_WCOMB);
+	if (!ipc_va) {
+		return ENOMEM;
+	}
+	if (send_cmd != 0u) {
+		mmio_wr32(mbox_va, MBOX_INTGR0, send_cmd);
+		modem_logf("%s: sent intgr0=%08x", tag, send_cmd);
+	}
+	modem_poll_loop(ipc_va, iterations, 20u, tag);
+	ml_io_unmap(ipc_va, PAGE_SIZE);
+	return 0;
+}
+
+static int
+cmd_ipc_dump(void)
+{
+	int err = ensure_pmu_mbox_mapped();
+	if (err) {
+		return err;
+	}
+	vm_offset_t ipc_va = ml_io_map_unmappable(SHMEM_IPC_PA, PAGE_SIZE, VM_WIMG_WCOMB);
+	if (!ipc_va) {
+		return ENOMEM;
+	}
+	modem_logf("ipc0..3=%08x %08x %08x %08x",
+	    mmio_rd32(ipc_va, 0x00u), mmio_rd32(ipc_va, 0x04u),
+	    mmio_rd32(ipc_va, 0x08u), mmio_rd32(ipc_va, 0x0cu));
+	modem_logf("ipc4..7=%08x %08x %08x %08x",
+	    mmio_rd32(ipc_va, 0x10u), mmio_rd32(ipc_va, 0x14u),
+	    mmio_rd32(ipc_va, 0x18u), mmio_rd32(ipc_va, 0x1cu));
+	modem_logf("ipc8..b=%08x %08x %08x %08x",
+	    mmio_rd32(ipc_va, 0x20u), mmio_rd32(ipc_va, 0x24u),
+	    mmio_rd32(ipc_va, 0x28u), mmio_rd32(ipc_va, 0x2cu));
+	modem_logf("ipcc..f=%08x %08x %08x %08x",
+	    mmio_rd32(ipc_va, 0x30u), mmio_rd32(ipc_va, 0x34u),
+	    mmio_rd32(ipc_va, 0x38u), mmio_rd32(ipc_va, 0x3cu));
+	for (unsigned idx = 0; idx < 16u; idx++) {
+		uint32_t v = mmio_rd32(mbox_va, MBOX_ISSR0 + idx * 4u);
+		if (v != 0u) {
+			modem_logf("issr[%u]=%08x", idx, v);
+		}
+	}
+	ml_io_unmap(ipc_va, PAGE_SIZE);
+	return 0;
+}
+
 static int
 cmd_boot(void)
 {
@@ -595,56 +703,7 @@ cmd_boot(void)
 		return EIO;
 	}
 
-	uint32_t prev_sr1 = 0, prev_issr1 = 0, prev_issr3 = 0, prev_magic = 0, prev_access = 0;
-	bool init_end_sent = false;
-	bool ap_online_set = false;
-	for (unsigned i = 0; i < 100; i++) {
-		delay_for_interval(20, NSEC_PER_MSEC);
-		uint32_t intsr1 = mmio_rd32(mbox_va, MBOX_INTSR1);
-		uint32_t issr1 = mmio_rd32(mbox_va, MBOX_ISSR1);
-		uint32_t issr3 = mmio_rd32(mbox_va, MBOX_ISSR3);
-		uint32_t magic = mmio_rd32(ipc_va, 0x0);
-		uint32_t access = mmio_rd32(ipc_va, 0x4);
-		if (intsr1 != prev_sr1 || issr1 != prev_issr1 || issr3 != prev_issr3 ||
-		    magic != prev_magic || access != prev_access) {
-			modem_logf("boot@%ums: sr1=%08x issr1=%08x issr3=%08x ipc=(%08x,%08x)",
-			    (i + 1) * 20u, intsr1, issr1, issr3, magic, access);
-			prev_sr1 = intsr1;
-			prev_issr1 = issr1;
-			prev_issr3 = issr3;
-			prev_magic = magic;
-			prev_access = access;
-		}
-		if (!ap_online_set && ((issr3 >> 1) & 0xfu) != 0u) {
-			uint32_t issr2 = mmio_rd32(mbox_va, MBOX_ISSR2) | (1u << 1);
-			mmio_wr32(mbox_va, MBOX_ISSR2, issr2);
-			ap_online_set = true;
-			modem_logf("boot@%ums: cp_status=%u -> issr2=%08x",
-			    (i + 1) * 20u, (issr3 >> 1) & 0xfu, issr2);
-		}
-		if (intsr1 & 0xffffu) {
-			mmio_wr32(mbox_va, MBOX_INTCR1, intsr1 & 0xffffu);
-			if (!init_end_sent &&
-			    (intsr1 & 0xffu) == (MASK_INT_VALID | MASK_CMD_VALID | CMD_INIT_START)) {
-				mmio_wr32(mbox_va, MBOX_INTGR0,
-				    MASK_INT_VALID | MASK_CMD_VALID | CMD_INIT_END);
-				init_end_sent = true;
-				modem_logf("boot@%ums: sent CMD_INIT_END", (i + 1) * 20u);
-			}
-		}
-	}
-
-	modem_logf("boot(final): sr0=%08x sr1=%08x issr=(%08x,%08x,%08x,%08x) ipc=(%08x,%08x,%08x,%08x)",
-	    mmio_rd32(mbox_va, MBOX_INTSR0),
-	    mmio_rd32(mbox_va, MBOX_INTSR1),
-	    mmio_rd32(mbox_va, MBOX_ISSR0),
-	    mmio_rd32(mbox_va, MBOX_ISSR1),
-	    mmio_rd32(mbox_va, MBOX_ISSR2),
-	    mmio_rd32(mbox_va, MBOX_ISSR3),
-	    mmio_rd32(ipc_va, 0x0),
-	    mmio_rd32(ipc_va, 0x4),
-	    mmio_rd32(ipc_va, 0x8),
-	    mmio_rd32(ipc_va, 0xc));
+	modem_poll_loop(ipc_va, 100u, 20u, "boot");
 	ml_io_unmap(ipc_va, PAGE_SIZE);
 	return 0;
 }
@@ -781,9 +840,9 @@ sysctl_d2s_modem_cmd(__unused struct sysctl_oid *oidp, __unused void *arg1,
 	lck_mtx_unlock(&modem_lock);
 
 	if (!req->newptr) {
-		char info[160];
+		char info[224];
 		snprintf(info, sizeof(info),
-		    "last=%s toc=%d loaded=%d sec=%d (cmds: toc,load,cp_smc,cp_pmu,cp_init,sec_check,boot,stop,clear)",
+		    "last=%s toc=%d loaded=%d sec=%d (cmds: toc,load,cp_smc,cp_pmu,cp_init,sec_check,boot,poll,phone_start,init_end,ipc_dump,stop,clear)",
 		    buf, toc_valid ? 1 : 0, images_loaded ? 1 : 0, sec_locked ? 1 : 0);
 		return sysctl_io_string(req, info, sizeof(info), 0, NULL);
 	}
@@ -818,6 +877,14 @@ sysctl_d2s_modem_cmd(__unused struct sysctl_oid *oidp, __unused void *arg1,
 		err = cmd_sec_check();
 	} else if (strcmp(buf, "boot") == 0) {
 		err = cmd_boot();
+	} else if (strcmp(buf, "poll") == 0) {
+		err = cmd_poll(150u, 0u, "poll");
+	} else if (strcmp(buf, "phone_start") == 0) {
+		err = cmd_poll(150u, MASK_INT_VALID | MASK_CMD_VALID | CMD_PHONE_START, "phone_start");
+	} else if (strcmp(buf, "init_end") == 0) {
+		err = cmd_poll(50u, MASK_INT_VALID | MASK_CMD_VALID | CMD_INIT_END, "init_end");
+	} else if (strcmp(buf, "ipc_dump") == 0) {
+		err = cmd_ipc_dump();
 	} else if (strcmp(buf, "stop") == 0) {
 		err = cmd_stop();
 	} else {
