@@ -3240,7 +3240,23 @@ index 76582da51..63803123e 100644
  	return ((cntv_ctl & CNTV_CTL_EL0_ISTATUS) != 0) ? TRUE : FALSE;
  }
  
-@@ -2244,9 +2304,14 @@ _enable_virtual_timer(void)
++@@ -2229,9 +2289,15 @@ _enable_timebase_event_stream(uint32_t bit_index)
++ 	 * If the SOC supports it (and it isn't broken), enable
++ 	 * EL0 access to the timebase registers.
++ 	 */
+++#if defined(D2S)
+++	/* Allow EL0 apps (e.g. ARMCPUZ) to read CNTPCT_EL0 / CNTVCT_EL0 / CNTFRQ_EL0 without SIGILL,
+++	 * while keeping user_timebase_type() == USER_TIMEBASE_NONE for mach_absolute_time(). */
+++	cntkctl |= (CNTKCTL_EL1_PL0PCTEN | CNTKCTL_EL1_PL0VCTEN);
+++#else
++ 	if (user_timebase_type() != USER_TIMEBASE_NONE) {
++ 		cntkctl |= (CNTKCTL_EL1_PL0PCTEN | CNTKCTL_EL1_PL0VCTEN);
++ 	}
+++#endif
++ 
++ 	__builtin_arm_wsr64("CNTKCTL_EL1", cntkctl);
++ }
++@@ -2244,9 +2310,14 @@ _enable_virtual_timer(void)
  {
  	uint64_t cntvctl = CNTV_CTL_EL0_ENABLE; /* One wants to use 32 bits, but "mrs" prefers it this way */
  
