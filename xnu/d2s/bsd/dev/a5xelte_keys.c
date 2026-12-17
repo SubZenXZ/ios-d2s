@@ -8,6 +8,7 @@
 #if defined(ARM64_BOARD_CONFIG_A5XELTE)
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/sysctl.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
@@ -32,6 +33,10 @@ extern void sweet_hid_key(int key, int down);
 static vm_offset_t a5_alive;
 static int a5_keys_sleep;
 static bool a5_keys_started;
+static uint32_t d2s_power_chord_count = 0;
+
+SYSCTL_UINT(_kern, OID_AUTO, d2s_power_chord, CTLFLAG_RD, &d2s_power_chord_count, 0,
+    "Power+Volume chord counter");
 
 static uint32_t
 a5_keys_read(uint32_t offset)
@@ -79,6 +84,8 @@ a5_keys_thread(void *arg, wait_result_t result)
 	keys_t stable = KEYS_SAMPLE();
 	keys_t previous = stable;
 	unsigned repeated = 0;
+	unsigned chord_ticks = 0;
+	bool chord_fired = false;
 	(void)arg;
 	(void)result;
 	for (;;) {
@@ -102,6 +109,21 @@ a5_keys_thread(void *arg, wait_result_t result)
 				}
 			}
 			stable = sample;
+		}
+		bool pwr_held = !(stable & (keys_t)(1u << pins[0]));
+		bool vol_held = !(stable & (keys_t)(1u << pins[1])) || !(stable & (keys_t)(1u << pins[2]));
+		if (pwr_held && vol_held) {
+			if (chord_ticks < 100) {
+				chord_ticks++;
+				if (chord_ticks == 100 && !chord_fired) {
+					chord_fired = true;
+					d2s_power_chord_count++;
+					printf("A5XELTE KEYS: power+vol chord #%u\n", d2s_power_chord_count);
+				}
+			}
+		} else {
+			chord_ticks = 0;
+			chord_fired = false;
 		}
 		a5_keys_wait();
 	}

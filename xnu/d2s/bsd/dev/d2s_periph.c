@@ -1498,7 +1498,7 @@ sysctl_d2s_sd_cmd SYSCTL_HANDLER_ARGS
 }
 
 SYSCTL_PROC(_kern, OID_AUTO, d2s_torch,
-    CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_LOCKED,
+    CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
     0, 0, sysctl_d2s_torch, "A", "S2MPB02 flashlight / torch control");
 
 SYSCTL_PROC(_kern, OID_AUTO, d2s_usb_stat,
