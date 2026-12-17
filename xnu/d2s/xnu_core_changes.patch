@@ -3098,6 +3098,43 @@ index 76582da51..63803123e 100644
  	return USER_TIMEBASE_NOSPEC_APPLE;
  #elif __ARM_ARCH_8_6__
  	return USER_TIMEBASE_NOSPEC;
++@@ -748,13 +751,37 @@ halt_all_cpus(boolean_t reboot)
++ {
++ 	if (reboot) {
++ 		printf("MACH Reboot\n");
++ 		PEHaltRestart(kPERestartCPU);
++ 	} else {
++ 		printf("CPU halted\n");
++ 		PEHaltRestart(kPEHaltCPU);
++ 	}
+++#if defined(D2S)
+++	{
+++		extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+++		vm_offset_t pmu = ml_io_map(0x15860000ULL, 0x4000);
+++		if (pmu) {
+++			if (reboot) {
+++				*(volatile uint32_t *)(pmu + 0x0404u) = 0;
+++				__asm__ volatile ("dsb sy" ::: "memory");
+++				*(volatile uint32_t *)(pmu + 0x3a00u) = (1u << 1);
+++				__asm__ volatile ("dsb sy" ::: "memory");
+++			} else {
+++				/* Exynos 9825 PS_HOLD_CONTROL (0x030c): clear bit 8 to cut PMIC power */
+++				*(volatile uint32_t *)(pmu + 0x030cu) &= ~(1u << 8);
+++				__asm__ volatile ("dsb sy" ::: "memory");
+++			}
+++		}
+++		register uint64_t x0 __asm__("x0") = reboot ? 0x84000009ULL : 0x84000008ULL;
+++		__asm__ volatile ("smc #0" : "+r"(x0) :: "x1", "x2", "x3");
+++	}
+++#endif
++ 	while (1) {
+++#if defined(D2S)
+++		__asm__ volatile ("wfi");
+++#else
++ 		;
+++#endif
++ 	}
++ }
 @@ -954,6 +957,16 @@ ml_parse_cpu_topology(void)
  	const boolean_t cpus_boot_arg_present = PE_parse_boot_argn("cpus", &cpu_boot_arg, sizeof(cpu_boot_arg));
  	const boolean_t cpumask_boot_arg_present = PE_parse_boot_argn("cpumask", &cpumask_boot_arg, sizeof(cpumask_boot_arg));

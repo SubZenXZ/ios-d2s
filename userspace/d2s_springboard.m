@@ -12,6 +12,7 @@
 #include <math.h>
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
+#include <errno.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 
@@ -174,8 +175,14 @@ static float g_d2s_av_lvl = 0.0f;
 
 static void d2s_set_torch(int on)
 {
-    int val = on ? 1 : 0;
-    sysctlbyname("kern.d2s_torch", NULL, NULL, &val, sizeof(val));
+    const char *s = on ? "1" : "0";
+    int rc = sysctlbyname("kern.d2s_torch", NULL, NULL, (void *)s, 1);
+    if (rc != 0) {
+        int err = errno;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            b2l_log([NSString stringWithFormat:@"d2s_set_torch(%s) failed errno=%d", s, err]);
+        });
+    }
 }
 
 static BOOL d2s_cls_has_flash(id self, SEL cmd) { (void)self; (void)cmd; return YES; }
@@ -209,6 +216,16 @@ static void d2s_av_turn_off(id self, SEL cmd)
     g_d2s_av_lvl = 0.0f;
     d2s_set_torch(0);
 }
+static BOOL d2s_av_turn_on(id self, SEL cmd, NSError *__autoreleasing *err)
+{
+    (void)self; (void)cmd;
+    if (g_d2s_av_lvl <= 0.0f) g_d2s_av_lvl = 1.0f;
+    if (err) *err = nil;
+    d2s_set_torch(1);
+    return YES;
+}
+static BOOL d2s_av_noop_bool(id self, SEL cmd) { (void)self; (void)cmd; return YES; }
+static void d2s_av_noop_void(id self, SEL cmd) { (void)self; (void)cmd; }
 
 static void (*orig_sb_set_level)(id, SEL, unsigned long long);
 static void (*orig_sb_turn_on)(id, SEL, id);
@@ -261,10 +278,16 @@ static void hook_flashlight(void)
                 method_setImplementation(m, (IMP)d2s_av_level);
             if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"setFlashlightLevel:withError:"))))
                 method_setImplementation(m, (IMP)d2s_av_set_level);
+            if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"turnPowerOnWithError:"))))
+                method_setImplementation(m, (IMP)d2s_av_turn_on);
             if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"turnPowerOff"))))
                 method_setImplementation(m, (IMP)d2s_av_turn_off);
+            if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"_setupFlashlight"))))
+                method_setImplementation(m, (IMP)d2s_av_noop_bool);
+            if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"_teardownFlashlight"))))
+                method_setImplementation(m, (IMP)d2s_av_noop_void);
             done_av = YES;
-            b2l_log(@"AVFlashlight (cls+init+dealloc+level) hooked -> kern.d2s_torch");
+            b2l_log(@"AVFlashlight (cls+init+dealloc+on/off+level) hooked -> kern.d2s_torch");
         }
     }
     if (!done_sb) {
@@ -389,21 +412,106 @@ static void apply_plain_vibrancy_if_needed(void)
     }
 }
 
+static void d2s_dismiss_powerdown(id vc)
+{
+    b2l_log(@"powerDown cancel/dismiss requested");
+    Class wsCls = objc_getClass("SBMainWorkspace");
+    SEL shSel = @selector(sharedInstance);
+    id ws = (wsCls && [wsCls respondsToSelector:shSel])
+        ? ((id (*)(id, SEL))objc_msgSend)((id)wsCls, shSel)
+        : nil;
+    SEL dmSel = NSSelectorFromString(@"dismissPowerDownTransientOverlayWithCompletion:");
+    if (ws && [ws respondsToSelector:dmSel]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(ws, dmSel, nil);
+        return;
+    }
+    SEL mgrSel = NSSelectorFromString(@"transientOverlayPresentationManager");
+    id mgr = (ws && [ws respondsToSelector:mgrSel])
+        ? ((id (*)(id, SEL))objc_msgSend)(ws, mgrSel)
+        : nil;
+    SEL topSel = NSSelectorFromString(@"dismissTopmostViewControllerAnimated:completion:");
+    if (mgr && [mgr respondsToSelector:topSel]) {
+        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(mgr, topSel, YES, nil);
+        return;
+    }
+    SEL vcSel = NSSelectorFromString(@"dismissViewControllerAnimated:completion:");
+    if (vc && [vc respondsToSelector:vcSel]) {
+        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(vc, vcSel, YES, nil);
+    }
+}
+
+static void (*orig_pd_cancel)(id, SEL);
+static void (*orig_pd_ws_dismiss)(id, SEL, id);
+
+static void d2s_pd_cancel(id self, SEL cmd)
+{
+    if (orig_pd_cancel) { @try { orig_pd_cancel(self, cmd); } @catch (id e) { (void)e; } }
+    d2s_dismiss_powerdown(self);
+}
+
+static void d2s_pd_ws_dismiss(id self, SEL cmd, id vc)
+{
+    if (orig_pd_ws_dismiss) { @try { orig_pd_ws_dismiss(self, cmd, vc); } @catch (id e) { (void)e; } }
+    d2s_dismiss_powerdown(vc);
+}
+
+static void hook_powerdown_cancel(void)
+{
+    static BOOL done_sbpd, done_uipd, done_ws;
+    if (!done_sbpd) {
+        Class c = objc_getClass("SBPowerDownViewController");
+        if (c) {
+            Method m = class_getInstanceMethod(c, NSSelectorFromString(@"cancel"));
+            if (m) {
+                orig_pd_cancel = (void *)method_setImplementation(m, (IMP)d2s_pd_cancel);
+                b2l_log(@"SBPowerDownViewController -cancel hooked");
+            } else {
+                b2l_log(@"SBPowerDownViewController present without -cancel");
+            }
+            done_sbpd = YES;
+        }
+    }
+    if (!done_uipd) {
+        Class c = objc_getClass("SBUIPowerDownViewController");
+        if (c) {
+            Method m = class_getInstanceMethod(c, NSSelectorFromString(@"cancel"));
+            if (m && !orig_pd_cancel) {
+                orig_pd_cancel = (void *)method_setImplementation(m, (IMP)d2s_pd_cancel);
+                b2l_log(@"SBUIPowerDownViewController -cancel hooked");
+            }
+            done_uipd = YES;
+        }
+    }
+    if (!done_ws) {
+        Class c = objc_getClass("SBMainWorkspace");
+        if (c) {
+            Method m = class_getInstanceMethod(c, NSSelectorFromString(@"powerDownViewControllerRequestsDismissal:"));
+            if (m) {
+                orig_pd_ws_dismiss = (void *)method_setImplementation(m, (IMP)d2s_pd_ws_dismiss);
+                b2l_log(@"SBMainWorkspace -powerDownViewControllerRequestsDismissal: hooked");
+            }
+            done_ws = YES;
+        }
+    }
+}
+
 static void image_added(const struct mach_header *mh, intptr_t slide)
 {
     (void)mh; (void)slide;
     hook_module_caps();
     hook_sb_fps();
     hook_flashlight();
+    hook_powerdown_cancel();
 }
 
 __attribute__((constructor)) static void d2s_springboard_init(void)
 {
-    b2l_log(@"d2s-springboard (sb_fps + vibrancy + flashlight + power-chord + rotation-ready) loaded");
+    b2l_log(@"d2s-springboard (sb_fps + vibrancy + flashlight + power-chord + powerdown-cancel + rotation-ready) loaded");
     apply_plain_vibrancy_if_needed();
     hook_module_caps();
     hook_sb_fps();
     hook_flashlight();
+    hook_powerdown_cancel();
     start_power_chord_watcher();
     _dyld_register_func_for_add_image(image_added);
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ look(); });
