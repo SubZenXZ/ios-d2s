@@ -170,19 +170,41 @@ static void hook_module_caps(void)
 }
 
 /* Safe AVFlashlight + SBUIFlashlightController hooks -> kern.d2s_torch */
-static unsigned long long g_d2s_sb_lvl = 0;
 static float g_d2s_av_lvl = 0.0f;
 
-static void d2s_set_torch(int on)
+static void d2s_torch_write(const char *s)
 {
-    const char *s = on ? "1" : "0";
-    int rc = sysctlbyname("kern.d2s_torch", NULL, NULL, (void *)s, 1);
+    int rc = sysctlbyname("kern.d2s_torch", NULL, NULL, (void *)s, strlen(s));
     if (rc != 0) {
         int err = errno;
+        NSString *cmdStr = [NSString stringWithUTF8String:s];
         dispatch_async(dispatch_get_main_queue(), ^{
-            b2l_log([NSString stringWithFormat:@"d2s_set_torch(%s) failed errno=%d", s, err]);
+            b2l_log([NSString stringWithFormat:@"d2s_torch(%@) failed errno=%d", cmdStr, err]);
         });
     }
+}
+
+static void d2s_set_torch_level(int lvl)
+{
+    if (lvl <= 0) {
+        d2s_torch_write("0");
+        return;
+    }
+    if (lvl > 4) lvl = 4;
+    static const char *const kReg[4] = {
+        "reg=0x14 val=0x33", "reg=0x14 val=0x66", "reg=0x14 val=0x99", "reg=0x14 val=0xcc"
+    };
+    d2s_torch_write(kReg[lvl - 1]);
+    d2s_torch_write("1");
+}
+
+static int d2s_step_from_float(float lvl)
+{
+    if (lvl <= 0.0f) return 0;
+    int step = (int)lroundf(lvl * 4.0f);
+    if (step < 1) step = 1;
+    if (step > 4) step = 4;
+    return step;
 }
 
 static BOOL d2s_cls_has_flash(id self, SEL cmd) { (void)self; (void)cmd; return YES; }
@@ -207,52 +229,29 @@ static BOOL d2s_av_set_level(id self, SEL cmd, float lvl, NSError *__autoreleasi
     (void)self; (void)cmd;
     g_d2s_av_lvl = lvl;
     if (err) *err = nil;
-    d2s_set_torch(lvl > 0.0f ? 1 : 0);
+    d2s_set_torch_level(d2s_step_from_float(lvl));
     return YES;
 }
 static void d2s_av_turn_off(id self, SEL cmd)
 {
     (void)self; (void)cmd;
     g_d2s_av_lvl = 0.0f;
-    d2s_set_torch(0);
+    d2s_set_torch_level(0);
 }
 static BOOL d2s_av_turn_on(id self, SEL cmd, NSError *__autoreleasing *err)
 {
     (void)self; (void)cmd;
     if (g_d2s_av_lvl <= 0.0f) g_d2s_av_lvl = 1.0f;
     if (err) *err = nil;
-    d2s_set_torch(1);
+    d2s_set_torch_level(d2s_step_from_float(g_d2s_av_lvl));
     return YES;
 }
 static BOOL d2s_av_noop_bool(id self, SEL cmd) { (void)self; (void)cmd; return YES; }
 static void d2s_av_noop_void(id self, SEL cmd) { (void)self; (void)cmd; }
 
-static void (*orig_sb_set_level)(id, SEL, unsigned long long);
-static void (*orig_sb_turn_on)(id, SEL, id);
-static void (*orig_sb_turn_off)(id, SEL, id);
-
 static BOOL d2s_sb_has_flash(id self, SEL cmd) { (void)self; (void)cmd; return YES; }
 static BOOL d2s_sb_is_avail(id self, SEL cmd) { (void)self; (void)cmd; return YES; }
 static BOOL d2s_sb_is_overheated(id self, SEL cmd) { (void)self; (void)cmd; return NO; }
-static unsigned long long d2s_sb_level(id self, SEL cmd) { (void)self; (void)cmd; return g_d2s_sb_lvl; }
-static void d2s_sb_set_level(id self, SEL cmd, unsigned long long lvl)
-{
-    g_d2s_sb_lvl = lvl;
-    d2s_set_torch(lvl > 0 ? 1 : 0);
-    if (orig_sb_set_level) { @try { orig_sb_set_level(self, cmd, lvl); } @catch (id e) { (void)e; } }
-}
-static void d2s_sb_turn_on(id self, SEL cmd, id reason)
-{
-    if (g_d2s_sb_lvl == 0) g_d2s_sb_lvl = 4;
-    d2s_set_torch(1);
-    if (orig_sb_turn_on) { @try { orig_sb_turn_on(self, cmd, reason); } @catch (id e) { (void)e; } }
-}
-static void d2s_sb_turn_off(id self, SEL cmd, id reason)
-{
-    g_d2s_sb_lvl = 0;
-    d2s_set_torch(0);
-    if (orig_sb_turn_off) { @try { orig_sb_turn_off(self, cmd, reason); } @catch (id e) { (void)e; } }
-}
 
 static void hook_flashlight(void)
 {
@@ -287,7 +286,7 @@ static void hook_flashlight(void)
             if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"_teardownFlashlight"))))
                 method_setImplementation(m, (IMP)d2s_av_noop_void);
             done_av = YES;
-            b2l_log(@"AVFlashlight (cls+init+dealloc+on/off+level) hooked -> kern.d2s_torch");
+            b2l_log(@"AVFlashlight (cls+init+dealloc+on/off+4-step-level) hooked -> kern.d2s_torch");
         }
     }
     if (!done_sb) {
@@ -300,16 +299,8 @@ static void hook_flashlight(void)
                 method_setImplementation(m, (IMP)d2s_sb_is_avail);
             if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"isOverheated"))))
                 method_setImplementation(m, (IMP)d2s_sb_is_overheated);
-            if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"level"))))
-                method_setImplementation(m, (IMP)d2s_sb_level);
-            if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"setLevel:"))))
-                orig_sb_set_level = (void *)method_setImplementation(m, (IMP)d2s_sb_set_level);
-            if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"turnFlashlightOnForReason:"))))
-                orig_sb_turn_on = (void *)method_setImplementation(m, (IMP)d2s_sb_turn_on);
-            if ((m = class_getInstanceMethod(c, NSSelectorFromString(@"turnFlashlightOffForReason:"))))
-                orig_sb_turn_off = (void *)method_setImplementation(m, (IMP)d2s_sb_turn_off);
             done_sb = YES;
-            b2l_log(@"SBUIFlashlightController hooked -> kern.d2s_torch");
+            b2l_log(@"SBUIFlashlightController availability hooked (native KVO/level preserved)");
         }
     }
 }
@@ -414,30 +405,71 @@ static void apply_plain_vibrancy_if_needed(void)
 
 static void d2s_dismiss_powerdown(id vc)
 {
+    static BOOL in_dismiss;
+    if (in_dismiss) return;
+    in_dismiss = YES;
     b2l_log(@"powerDown cancel/dismiss requested");
+
     Class wsCls = objc_getClass("SBMainWorkspace");
     SEL shSel = @selector(sharedInstance);
     id ws = (wsCls && [wsCls respondsToSelector:shSel])
         ? ((id (*)(id, SEL))objc_msgSend)((id)wsCls, shSel)
         : nil;
-    SEL dmSel = NSSelectorFromString(@"dismissPowerDownTransientOverlayWithCompletion:");
-    if (ws && [ws respondsToSelector:dmSel]) {
-        ((void (*)(id, SEL, id))objc_msgSend)(ws, dmSel, nil);
-        return;
+
+    SEL dm0 = NSSelectorFromString(@"dismissPowerDownTransientOverlay");
+    if (ws && [ws respondsToSelector:dm0]) {
+        ((void (*)(id, SEL))objc_msgSend)(ws, dm0);
+        b2l_log(@"called dismissPowerDownTransientOverlay");
     }
+    SEL dm1 = NSSelectorFromString(@"dismissPowerDownTransientOverlayWithCompletion:");
+    if (ws && [ws respondsToSelector:dm1]) {
+        ((void (*)(id, SEL, id))objc_msgSend)(ws, dm1, nil);
+        b2l_log(@"called dismissPowerDownTransientOverlayWithCompletion:");
+    }
+
     SEL mgrSel = NSSelectorFromString(@"transientOverlayPresentationManager");
     id mgr = (ws && [ws respondsToSelector:mgrSel])
         ? ((id (*)(id, SEL))objc_msgSend)(ws, mgrSel)
         : nil;
-    SEL topSel = NSSelectorFromString(@"dismissTopmostViewControllerAnimated:completion:");
-    if (mgr && [mgr respondsToSelector:topSel]) {
-        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(mgr, topSel, YES, nil);
-        return;
+    if (!mgr) {
+        Class mgrCls = objc_getClass("SBTransientOverlayPresentationManager");
+        if (mgrCls && [mgrCls respondsToSelector:shSel]) {
+            mgr = ((id (*)(id, SEL))objc_msgSend)((id)mgrCls, shSel);
+        }
     }
-    SEL vcSel = NSSelectorFromString(@"dismissViewControllerAnimated:completion:");
-    if (vc && [vc respondsToSelector:vcSel]) {
-        ((void (*)(id, SEL, BOOL, id))objc_msgSend)(vc, vcSel, YES, nil);
+    Class reqCls = objc_getClass("SBTransientOverlayDismissalRequest");
+    id req = nil;
+    SEL rvc = NSSelectorFromString(@"dismissalRequestForViewController:");
+    SEL rall = NSSelectorFromString(@"dismissalRequestForAllViewControllers");
+    if (reqCls && vc && [reqCls respondsToSelector:rvc]) {
+        req = ((id (*)(id, SEL, id))objc_msgSend)((id)reqCls, rvc, vc);
+    } else if (reqCls && [reqCls respondsToSelector:rall]) {
+        req = ((id (*)(id, SEL))objc_msgSend)((id)reqCls, rall);
     }
+    if (req) {
+        SEL sa = NSSelectorFromString(@"setAnimated:");
+        if ([req respondsToSelector:sa]) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(req, sa, YES);
+        }
+        SEL perf = NSSelectorFromString(@"performDismissalRequest:");
+        if (mgr && [mgr respondsToSelector:perf]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(mgr, perf, req);
+            b2l_log(@"performed SBTransientOverlayDismissalRequest");
+        }
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(150 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        for (UIWindow *w in all_windows()) {
+            NSString *wn = NSStringFromClass([w class]);
+            NSString *rn = w.rootViewController ? NSStringFromClass([w.rootViewController class]) : @"";
+            if (!w.hidden && ([wn rangeOfString:@"PowerDown" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+                              [rn rangeOfString:@"PowerDown" options:NSCaseInsensitiveSearch].location != NSNotFound)) {
+                w.hidden = YES;
+                b2l_log([NSString stringWithFormat:@"fallback hid %@/%@", wn, rn]);
+            }
+        }
+    });
+    in_dismiss = NO;
 }
 
 static void (*orig_pd_cancel)(id, SEL);
